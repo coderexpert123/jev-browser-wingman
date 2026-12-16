@@ -285,9 +285,9 @@ function harness(opts: {
 // ---- § 5.5.5 forced-table lines, inlined (drift on either side fails) ----
 
 const FORCED_BOUNCE_LINE =
-  'Step returned to you. Call browse_step again with the same goal, steps and values plus pick: { role, name, action } naming the element to use (from step_review.candidates, or from your own snapshot or screenshot), or with a more specific step.';
+  'Step returned to you. Call browse_step again with the same goal, steps and values plus pick: { role, name, action } naming the element to use (from step_review.candidates, or from wingman_read), or with a more specific step.';
 const FORCED_ALREADY_DONE_LINE =
-  'wingman judged this step already done and acted on nothing. Check the page with your own snapshot: if the step is not done, call browse_step again with pick naming the element; otherwise continue with the remaining steps.';
+  'wingman judged this step already done and acted on nothing. Check the page with wingman_read: if the step is not done, call browse_step again with pick naming the element; otherwise continue with the remaining steps.';
 const FORCED_RESUME_LINE =
   'Not finished. Call browse_step again with the same goal, steps and values to resume from progress.';
 const FORCED_OFFER_LINE =
@@ -295,11 +295,11 @@ const FORCED_OFFER_LINE =
 const FORCED_LOGIN_LINE =
   'The page asks for sign-in. Ask the user to sign in (including any two-factor step), then call browse_step again with the same arguments.';
 const FORCED_DIALOG_LINE =
-  'A dialog is open. Answer it with your own browser tools, then call browse_step again with the same arguments.';
+  'A dialog is open. Answer it with wingman_page (action dialog, accept true or false), then call browse_step again with the same arguments.';
 const FORCED_UNAVAILABLE_LINE =
   'The wingman cannot act in this setup right now. Tell the user and ask them to run jev-browser-wingman doctor, which names the fix.';
 const FORCED_TAB_LINE =
-  'Several tabs could be the page. Call browse_step again with the same arguments plus url_match naming the page, or switch or close tabs with your own browser tools.';
+  'Several tabs could be the page. Call browse_step again with the same arguments plus url_match naming the page, or choose the tab with wingman_page (action tabs, then select).';
 const FORCED_VALUE_LINE =
   'A value was missing or unclear. Call browse_step again with the needed value in values and named in the step, or with pick naming the element and the value.';
 const FORCED_BLOCKED_LINE =
@@ -307,17 +307,17 @@ const FORCED_BLOCKED_LINE =
 const FORCED_SENSITIVE_LINE =
   'This page is sensitive under the active policy, so wingman sends nothing from it for a decision. Drive it with browse_step and pick naming each element (a pick makes no decision-service call), or ask the user to do this step.';
 const FORCED_WRONG_PAGE_LINE =
-  'This page does not fit the current step. Check where you are with your own snapshot, then call browse_step again with pick on the link that leads there, or with the page address in values and a step that opens it.';
+  'This page does not fit the current step. Check where you are with wingman_read, then call browse_step again with pick on the link that leads there, or with the page address in values and a step that opens it.';
 const FORCED_NOT_READY_LINE =
-  'The page did not finish loading what the step needs. Check it with your own snapshot; call browse_step again with the same arguments once it is ready, or with pick naming the element.';
+  'The page did not finish loading what the step needs. Check it with wingman_read; call browse_step again with the same arguments once it is ready, or with pick naming the element.';
 const FORCED_PAGE_ERROR_LINE =
-  'The page shows an error wingman could not recover from. Look at it with your own snapshot, then call browse_step again with pick or a changed step, or ask the user.';
+  'The page shows an error wingman could not recover from. Look at it with wingman_read, then call browse_step again with pick or a changed step, or ask the user.';
 const PICK_UNMATCHED_LINE =
   'The pick matched no single element. Call again with pick using a role and name from candidates, and add nth when several elements share them.';
 const UNSUPPORTED_OP_LINE =
-  'The active wingman adapter cannot perform this action. Do this step with your own browser tools, then call browse_step again with the remaining steps.';
+  'The active wingman adapter cannot perform this action. Do it with wingman_page (drag or click_at) if that fits, or ask the user, then call browse_step again with the remaining steps.';
 const STATE_TOO_LARGE_LINE =
-  'The page is too large for one decision. Take your own snapshot, then call browse_step again with pick naming the element to use.';
+  'The page is too large for one decision. Call wingman_read with find, then call browse_step again with pick naming the element to use.';
 const CALLER_LINE =
   'Step returned to you — do this step with your browser tools, then call browse_step again with the same goal and your next proposed step.';
 const TIER1 =
@@ -1129,7 +1129,7 @@ const INVALID = 'Invalid input: ';
 test('T20: every § 5.5.1 validation row reports its exact message', async () => {
   const cases: Array<{ input: unknown; message: string }> = [
     { input: 'nope', message: 'arguments must be an object with at least a goal.' },
-    { input: { goal: 'g', bogus: 1 }, message: 'unknown argument bogus; allowed: goal, steps, step, values, pick, url_match, confirm_token, takeover, max_steps, max_ms.' },
+    { input: { goal: 'g', bogus: 1 }, message: 'unknown argument bogus; allowed: goal, steps, step, values, pick, url_match, confirm_token, takeover, read, max_steps, max_ms.' },
     { input: { goal: '' }, message: 'goal must be a non-empty string of at most 2000 characters; move detail into steps.' },
     { input: { goal: 'x'.repeat(2001) }, message: 'goal must be a non-empty string of at most 2000 characters; move detail into steps.' },
     { input: { goal: 'g', steps: [] }, message: 'steps must be an array of 1 to 12 non-empty strings of at most 300 characters; merge or shorten steps, or send the rest on the next call.' },
@@ -2188,7 +2188,8 @@ test('T-stuck-named-evidence: a stuck navigate to the binding the clause names I
   });
   const r = await h.call({
     goal: 'chain-stuck-named goal',
-    steps: ['open the web address named home'],
+    // Extra words on purpose: a bare "open the web address named home" runs without an ask.
+    steps: ['open the start page at the web address named home'],
     values: HOME,
   });
   assert.equal(r.status, 'done', `${r.status}/${r.reason}`);
@@ -2800,7 +2801,7 @@ test('T-nav-leftpage-chain-only: legacy browse_step and wingman_do rounds never 
 
 // Owned by .build-r15-spec.md D1; inlined so drift on either side fails.
 const FORCED_POST_ACTION_LINE =
-  "This step's action already ran, then the page did not become usable for the step and may show an error. Look at it with your own snapshot and do not repeat that action or reload the page. To go on, call browse_step again with only the steps after this one; if the page shows a failure the user needs to know about, tell the user.";
+  "This step's action already ran, then the page did not become usable for the step and may show an error. Look at it with wingman_read and do not repeat that action or reload the page. To go on, call browse_step again with only the steps after this one; if the page shows a failure the user needs to know about, tell the user.";
 const retrieveEl = el({
   id: 'e1',
   path: '#retrieve',
@@ -5084,7 +5085,7 @@ test('T-r24b-bounds: every new string is redacted before it is cut and stays ins
 
   const h3 = harness({ observations: { p1: [observation({ text: 'x'.repeat(100000) })] }, script: [CS(), ADV()] });
   await h3.call({ goal: 'r24b bounds text goal', steps: ['click Details'] });
-  assert.equal(r24bRounds(h3)[0].text_h, '53uc5c');
+  assert.equal(r24bRounds(h3)[0].text_h, 'vyigw0'); // the first 3,000 characters only
   const line = JSON.stringify(h3.records[0]);
   assert.ok(line.length < 3000, `record line ${line.length}`);
   assert.equal(line.includes('xxxx'), false);

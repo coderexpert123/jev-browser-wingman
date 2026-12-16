@@ -31,7 +31,7 @@ const mainJs = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', 
 // § 5.5.5 FORCED_BOUNCE_LINE, inlined from the spec (the spec is the dispatch
 // authority; this exact-string comparison fails if either side drifts).
 const FORCED_BOUNCE_LINE =
-  'Step returned to you. Call browse_step again with the same goal, steps and values plus pick: { role, name, action } naming the element to use (from step_review.candidates, or from your own snapshot or screenshot), or with a more specific step.';
+  'Step returned to you. Call browse_step again with the same goal, steps and values plus pick: { role, name, action } naming the element to use (from step_review.candidates, or from wingman_read), or with a more specific step.';
 
 // ---- shared browser and fixture server ----
 

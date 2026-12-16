@@ -1,7 +1,7 @@
 {
   "name": "jev-browser-wingman",
-  "version": "0.4.2",
-  "description": "Step tool for browser agents: attaches to a running Chrome beside Playwright MCP, lets TypeSafe Jev pick the next element, keeps typed values local and gates irreversible actions.",
+  "version": "0.5.0",
+  "description": "The browser tool for agents: acts, reads, answers yes/no questions and handles tabs and dialogs in a running Chrome, lets TypeSafe Jev pick the next element, keeps typed values local and gates irreversible actions.",
   "type": "module",
   "license": "MIT",
   "engines": {

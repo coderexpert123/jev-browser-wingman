@@ -1,5 +1,5 @@
 export const PACKAGE_NAME = 'jev-browser-wingman';
-export const PACKAGE_VERSION = '0.4.2';
+export const PACKAGE_VERSION = '0.5.0';
 export const ENV = {
   HOME: 'WINGMAN_HOME', CDP_ENDPOINT: 'WINGMAN_CDP_ENDPOINT',
   PLAYWRIGHT_CDP: 'PLAYWRIGHT_MCP_CDP_ENDPOINT', // deleted by WP-R
@@ -10,15 +10,22 @@ export const DEFAULT_PROFILE_DIR = '~/.jev-browser-wingman/profile';
 export const LABEL_MAX = 80;
 export const CRITERION_MAX = 120;
 export const MAX_ENUMERATED = 1000;
+// Page text read per observation. The loop sends Jev at most budgets.max_text_chars of it, condensed to the step when
+// the page is longer (src/core/condense.ts). Measured 2026-12-16 on public pages: yes/no answers 5/13 right on the old
+// 3,000-character cut (confidently wrong, so Jev could not have asked for more), 12/13 on 60,000, about 0.2 s slower.
+export const PAGE_TEXT_MAX = 400_000;
+export const READ_DEFAULT_CHARS = 20_000;
+export const READ_MAX_CHARS = 60_000;
+export const HANDBACK_PAGE_CHARS = 6_000;
 export const TOKEN_TTL_MS = 600_000;
 export const TOKEN_MAX_LIVE = 32;
 export const REDACT_MIN_LEN = 4;
 export const DEFAULT_BUDGETS = {
-  max_steps: 24, max_ms: 90_000, jev_timeout_ms: 10_000, max_elements: 240, max_text_chars: 3_000, max_state_chars: 24_000,
+  max_steps: 24, max_ms: 90_000, jev_timeout_ms: 10_000, max_elements: 240, max_text_chars: 60_000, max_state_chars: 90_000,
 } as const;
 export const BUDGET_LIMITS = {
   max_steps: [1, 24], max_ms: [5_000, 120_000], jev_timeout_ms: [1_000, 10_000],
-  max_elements: [20, 240], max_text_chars: [0, 3_000], max_state_chars: [2_000, 24_000],
+  max_elements: [20, 240], max_text_chars: [0, 60_000], max_state_chars: [2_000, 90_000],
 } as const;
 export const GATE_MODES = ['confirm', 'off'] as const;   // DEPRECATED config key gate.mode: accepted but ignored; gate follows policy.mode (gateModeOf)
 export type GateMode = (typeof GATE_MODES)[number];

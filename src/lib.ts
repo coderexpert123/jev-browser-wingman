@@ -6,15 +6,18 @@
 
 import { ConfigError } from './contract/errors.js';
 import { wingmanHome } from './contract/home.js';
-import { loadConfig, resolveKey } from './core/config.js';
+import { handoffOf, loadConfig, resolveKey } from './core/config.js';
 import { loadPlugin } from './core/plugin.js';
 import { writeLog } from './core/log.js';
 import { createMutex } from './core/mutex.js';
 import { ConfirmTokenStore } from './core/tokens.js';
 import { ValueMemory } from './core/withhold.js';
 import { createDefaultAsk } from './core/jev-client.js';
-import { runDo, runCheck, runStep } from './core/loop.js';
+import { runDo, runCheck, runRead, runStep } from './core/loop.js';
+import { runPage, type PageResult } from './core/page-tool.js';
 import { resolveEndpoint } from './browser/acquire.js';
+import { ensureChrome } from './browser/chrome.js';
+import { BrowserSession } from './browser/session.js';
 import { createDriver } from './adapters/index.js';
 import type { Driver, JevAsk, WingmanConfig, WingmanPlugin, WingmanResult } from './contract/types.js';
 
@@ -30,11 +33,15 @@ export interface Wingman {
   do(input: unknown): Promise<WingmanResult>;
   check(input: unknown): Promise<WingmanResult>;
   step(input: unknown): Promise<WingmanResult>;
+  /** The open page's content, for the calling agent. Uses no decision service. */
+  read(input?: unknown): Promise<WingmanResult>;
+  /** Tabs, dialogs, screenshots, dragging, a click at a position, the console. Uses no decision service. */
+  page(input: unknown): Promise<PageResult>;
   config: WingmanConfig;
 }
 
 export async function createWingman(
-  opts: { env?: NodeJS.ProcessEnv; driver?: 'playwright' | 'cdp' | Driver; ask?: JevAsk } = {},
+  opts: { env?: NodeJS.ProcessEnv; driver?: 'playwright' | 'cdp' | Driver; ask?: JevAsk; session?: BrowserSession } = {},
 ): Promise<Wingman> {
   const env = opts.env ?? process.env;
 
@@ -76,10 +83,23 @@ export async function createWingman(
   };
 
   const home = wingmanHome(env);
+  const session = opts.session;
+  const findBrowser = async (): Promise<string | null> => {
+    const found = (await resolveEndpoint(env, config))?.endpoint;
+    if (found) return found;
+    // As the caller's only browser tool (a kept session, forced handoff),
+    // wingman starts the shared browser itself, as with-browser does.
+    if (!session || config.mode === 'off' || handoffOf(config).mode !== 'forced') return null;
+    const started = await ensureChrome({
+      port: config.port, profileDir: config.profile_dir, chromePath: config.chrome_path, home, window: config.window,
+    });
+    return started.ok ? started.endpoint : null;
+  };
   const deps = {
     config,
     driverFactory,
-    resolveEndpoint: async () => (await resolveEndpoint(env, config))?.endpoint ?? null,
+    resolveEndpoint: findBrowser,
+    ...(session ? { session } : {}),
     ask,
     ...(plugin?.lockCheck ? { lockCheck: plugin.lockCheck } : {}),
     mutex,
@@ -93,6 +113,15 @@ export async function createWingman(
     do: (input: unknown) => runDo(input, deps),
     check: (input: unknown) => runCheck(input, deps),
     step: (input: unknown) => runStep(input, deps),
+    read: (input?: unknown) => runRead(input ?? {}, deps),
+    page: async (input: unknown) => {
+      const own = session ?? new BrowserSession();
+      try {
+        return await runPage(input, { ...deps, session: own, home });
+      } finally {
+        if (!session) await own.close();
+      }
+    },
     config,
   };
 }

@@ -6,7 +6,7 @@
 // and never opens pages, closes contexts or closes targets.
 
 import { chromium as defaultChromium, type Browser, type BrowserContext, type CDPSession, type Dialog, type Page } from 'playwright-core';
-import { ACT_TIMEOUT_MS, EVAL_TIMEOUT_MS, MAX_ENUMERATED, NAV_TIMEOUT_MS, PRE_CLICK_SETTLE_MS, SCROLL_GROWTH_WAIT_MS, WAIT_GROWTH_MS, WAIT_OP_MS } from '../contract/constants.js';
+import { ACT_TIMEOUT_MS, EVAL_TIMEOUT_MS, MAX_ENUMERATED, PAGE_TEXT_MAX, NAV_TIMEOUT_MS, PRE_CLICK_SETTLE_MS, SCROLL_GROWTH_WAIT_MS, WAIT_GROWTH_MS, WAIT_OP_MS } from '../contract/constants.js';
 import {
   ActFailedError,
   AttachError,
@@ -397,10 +397,23 @@ export function createPlaywrightDriver(opts?: { chromium?: typeof import('playwr
       const rec = recordOfPageId(pageId);
       const obs = (await evaluateOnPage(
         rec,
-        buildEnumerateExpression({ maxElements: MAX_ENUMERATED, maxTextChars: 3_000 }),
+        buildEnumerateExpression({ maxElements: MAX_ENUMERATED, maxTextChars: PAGE_TEXT_MAX }),
       )) as Observation;
       elementsByPage.set(pageId, obs.elements);
       return obs;
+    },
+
+    /** The accessibility tree as text (frames included), without the element refs only a raw Playwright tool could use. */
+    async snapshot(pageId: string): Promise<string> {
+      const rec = recordOfPageId(pageId);
+      // Typed passwords stay out: the tree prints a text field's value.
+      const secrets = (await evaluateOnPage(
+        rec,
+        "Array.from(document.querySelectorAll('input[type=password]')).map(function(i){return i.value}).filter(Boolean)",
+      )) as string[];
+      let tree = await rec.page.ariaSnapshot({ mode: 'ai', timeout: EVAL_TIMEOUT_MS });
+      for (const s of secrets) tree = tree.split(s).join('[password]');
+      return tree.replace(/ \[(?:ref=[^\]]*|cursor=pointer|active)\]/g, '');
     },
 
     async act(pageId: string, elementId: string | null, op: Op, value?: string): Promise<void | string> {
@@ -720,6 +733,22 @@ export function createPlaywrightDriver(opts?: { chromium?: typeof import('playwr
         }
         throw new ActFailedError(e instanceof Error ? e.message : String(e));
       }
+    },
+
+    async pointer(pageId: string, from: { x: number; y: number }, to: { x: number; y: number } | null): Promise<void> {
+      const rec = recordOfPageId(pageId);
+      await raceAgainstDialog(rec, async () => {
+        const mouse = rec.page.mouse;
+        await mouse.move(from.x, from.y);
+        await mouse.down();
+        // Small steps: drag libraries ignore a jump, and HTML drag and drop
+        // starts only after the first few pixels.
+        if (to) {
+          await mouse.move(to.x, to.y, { steps: 12 });
+          await mouse.move(to.x, to.y);
+        }
+        await mouse.up();
+      }, 15_000);
     },
 
     async settle(pageId: string, budgetMs: number): Promise<{ settled: boolean; ms: number }> {

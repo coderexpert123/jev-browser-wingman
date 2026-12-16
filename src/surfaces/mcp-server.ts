@@ -8,13 +8,14 @@ import { CallToolRequestSchema, ListToolsRequestSchema } from '@modelcontextprot
 import { HANDOFF_OPTIONAL, PACKAGE_NAME, PACKAGE_VERSION } from '../contract/constants.js';
 import { handoffOf, loadConfig } from '../core/config.js';
 import { createWingman } from '../lib.js';
+import { BrowserSession } from '../browser/session.js';
 import { SERVED_TOOLS } from './tool-text.js';
 
 const TOOLS = SERVED_TOOLS;
 
-// browse-only (the forced default) lists and serves browse_step only; the
-// legacy tools are refused at call time (§ 5.10).
-const BROWSE_ONLY_TOOLS = [TOOLS[2]];
+// browse-only (the forced default) serves everything except wingman_do, a
+// second way to act, which is refused at call time (§ 5.10).
+const BROWSE_ONLY_TOOLS = TOOLS.filter((t) => t.name !== 'wingman_do');
 
 export async function runMcpServer(env: NodeJS.ProcessEnv = process.env): Promise<void> {
   // Config is read at start (for the tool list's mode and handoff) and again
@@ -28,6 +29,9 @@ export async function runMcpServer(env: NodeJS.ProcessEnv = process.env): Promis
   }
   const listedTools = handoff.tools === 'browse-only' ? BROWSE_ONLY_TOOLS : TOOLS;
 
+  // Kept between calls: dialogs left open, and the tab this caller works in.
+  const session = new BrowserSession();
+
   const server = new Server({ name: PACKAGE_NAME, version: PACKAGE_VERSION }, { capabilities: { tools: {} } });
 
   server.setRequestHandler(ListToolsRequestSchema, async () => {
@@ -37,20 +41,31 @@ export async function runMcpServer(env: NodeJS.ProcessEnv = process.env): Promis
 
   server.setRequestHandler(CallToolRequestSchema, async (request) => {
     const name = request.params.name;
-    if (handoff.tools === 'browse-only' && (name === 'wingman_do' || name === 'wingman_check')) {
+    if (handoff.tools === 'browse-only' && name === 'wingman_do') {
       return { content: [{ type: 'text', text: `unknown tool: ${String(name)}` }], isError: true };
     }
-    if (name !== 'wingman_do' && name !== 'wingman_check' && name !== 'browse_step') {
+    if (!TOOLS.some((t) => t.name === name)) {
       return { content: [{ type: 'text', text: `unknown tool: ${String(name)}` }], isError: true };
     }
     try {
-      const wingman = await createWingman({ env });
+      const wingman = await createWingman({ env, session });
+      if (name === 'wingman_page') {
+        const { image, ...rest } = await wingman.page(request.params.arguments);
+        return {
+          content: [
+            { type: 'text', text: JSON.stringify(rest) },
+            ...(image ? [{ type: 'image', data: image.data, mimeType: image.mimeType }] : []),
+          ],
+        };
+      }
       const result =
         name === 'wingman_do'
           ? await wingman.do(request.params.arguments)
           : name === 'browse_step'
             ? await wingman.step(request.params.arguments)
-            : await wingman.check(request.params.arguments);
+            : name === 'wingman_read'
+              ? await wingman.read(request.params.arguments)
+              : await wingman.check(request.params.arguments);
       return { content: [{ type: 'text', text: JSON.stringify(result) }] };
     } catch (e) {
       return {
@@ -60,5 +75,9 @@ export async function runMcpServer(env: NodeJS.ProcessEnv = process.env): Promis
     }
   });
 
+  // The kept connection would hold the process open after the client is gone.
+  const leave = (): void => void session.close();
+  process.stdin.once('end', leave);
+  process.stdin.once('close', leave);
   await server.connect(new StdioServerTransport());
 }

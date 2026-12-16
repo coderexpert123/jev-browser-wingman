@@ -161,11 +161,11 @@ async function buildKnownPlan(client: ClientId, deps: SetupPlanDeps): Promise<Se
   // O2: the caller's in-page action tools are withheld (proxy, deny, or
   // instruction-only with a stated reason) — read from the `handoff` check.
   const handoffCheck = checkOf('handoff');
+  // Wingman as the only browser tool: there is no other action tool to withhold.
+  const alone = Boolean(wingmanServer) && handoffCheck !== null && handoffCheck.detail.startsWith('no browsing tool registered');
   const o2Met =
-    handoffCheck !== null &&
-    handoffCheck.status === 'PASS' &&
-    !handoffCheck.detail.startsWith('optional:') &&
-    handoffCheck.detail !== 'no browsing tool registered';
+    alone ||
+    (handoffCheck !== null && handoffCheck.status === 'PASS' && !handoffCheck.detail.startsWith('optional:'));
   const o2Steps: string[] = [];
   if (!o2Met && browsingServer && browsingProfile) {
     const isExtension = flagPresent(browsingServer.args, browsingProfile.detect.extension_flags);
@@ -190,7 +190,9 @@ async function buildKnownPlan(client: ClientId, deps: SetupPlanDeps): Promise<Se
   const o2: SetupPlanOutcome = {
     id: 'O2',
     met: o2Met,
-    why: o2Met
+    why: alone
+      ? 'wingman is the only browser tool registered'
+      : o2Met
       ? "the caller's in-page action tools are withheld"
       : "nothing withholds the caller's in-page action tools yet",
     check: OUTCOME_CHECKS.O2,

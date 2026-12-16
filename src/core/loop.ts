@@ -12,6 +12,9 @@
 // (§ 5.6) and the state-size rule (§ 5.5.7).
 
 import {
+  HANDBACK_PAGE_CHARS,
+  READ_DEFAULT_CHARS,
+  READ_MAX_CHARS,
   CHAIN_MEMORY_MAX,
   LABEL_MAX,
   OBS_RETRY_SETTLE_MS,
@@ -30,6 +33,8 @@ import {
 } from '../contract/constants.js';
 import type {
   CheckInput,
+  PageContent,
+  ReadInput,
   DialogEvent,
   DoInput,
   Driver,
@@ -82,12 +87,17 @@ import {
 } from './questions.js';
 import { candidateOf, resolvePick, validatePick } from './pick.js';
 import { registrableDomain } from './etld.js';
+import { condense, excerptTree, fitChars, TEXT_SIGNAL_CHARS } from './condense.js';
+import { parsePlainStep, plainOpenUrl, sameAddress } from './plain-step.js';
+import type { BrowserSession } from '../browser/session.js';
 
 export interface LoopDeps {
   config: WingmanConfig;
   driverFactory: (config: WingmanConfig) => Driver;
   resolveEndpoint: () => Promise<string | null>;
   ask: JevAsk | null; // null means no key
+  /** The connection the MCP server keeps between calls: which tab this caller works in, and dialogs left open. Absent for one-off library calls. */
+  session?: BrowserSession;
   lockCheck?: () => Promise<LockCheckResult>;
   mutex: { tryAcquire(): boolean; release(): void };
   tokens: ConfirmTokenStore;
@@ -399,9 +409,9 @@ export const SENSITIVE_LINE =
 // alike get these lines. wingman_check keeps SENSITIVE_LINE — it only reads.
 // Static text only — never page content.
 export const FORCED_BOUNCE_LINE =
-  'Step returned to you. Call browse_step again with the same goal, steps and values plus pick: { role, name, action } naming the element to use (from step_review.candidates, or from your own snapshot or screenshot), or with a more specific step.';
+  'Step returned to you. Call browse_step again with the same goal, steps and values plus pick: { role, name, action } naming the element to use (from step_review.candidates, or from wingman_read), or with a more specific step.';
 export const FORCED_ALREADY_DONE_LINE =
-  'wingman judged this step already done and acted on nothing. Check the page with your own snapshot: if the step is not done, call browse_step again with pick naming the element; otherwise continue with the remaining steps.';
+  'wingman judged this step already done and acted on nothing. Check the page with wingman_read: if the step is not done, call browse_step again with pick naming the element; otherwise continue with the remaining steps.';
 export const FORCED_RESUME_LINE =
   'Not finished. Call browse_step again with the same goal, steps and values to resume from progress.';
 export const FORCED_OFFER_LINE =
@@ -409,11 +419,11 @@ export const FORCED_OFFER_LINE =
 export const FORCED_LOGIN_LINE =
   'The page asks for sign-in. Ask the user to sign in (including any two-factor step), then call browse_step again with the same arguments.';
 export const FORCED_DIALOG_LINE =
-  'A dialog is open. Answer it with your own browser tools, then call browse_step again with the same arguments.';
+  'A dialog is open. Answer it with wingman_page (action dialog, accept true or false), then call browse_step again with the same arguments.';
 export const FORCED_UNAVAILABLE_LINE =
   'The wingman cannot act in this setup right now. Tell the user and ask them to run jev-browser-wingman doctor, which names the fix.';
 export const FORCED_TAB_LINE =
-  'Several tabs could be the page. Call browse_step again with the same arguments plus url_match naming the page, or switch or close tabs with your own browser tools.';
+  'Several tabs could be the page. Call browse_step again with the same arguments plus url_match naming the page, or choose the tab with wingman_page (action tabs, then select).';
 export const FORCED_VALUE_LINE =
   'A value was missing or unclear. Call browse_step again with the needed value in values and named in the step, or with pick naming the element and the value.';
 export const FORCED_BLOCKED_LINE =
@@ -421,22 +431,25 @@ export const FORCED_BLOCKED_LINE =
 export const FORCED_SENSITIVE_LINE =
   'This page is sensitive under the active policy, so wingman sends nothing from it for a decision. Drive it with browse_step and pick naming each element (a pick makes no decision-service call), or ask the user to do this step.';
 export const FORCED_WRONG_PAGE_LINE =
-  'This page does not fit the current step. Check where you are with your own snapshot, then call browse_step again with pick on the link that leads there, or with the page address in values and a step that opens it.';
+  'This page does not fit the current step. Check where you are with wingman_read, then call browse_step again with pick on the link that leads there, or with the page address in values and a step that opens it.';
 export const FORCED_NOT_READY_LINE =
-  'The page did not finish loading what the step needs. Check it with your own snapshot; call browse_step again with the same arguments once it is ready, or with pick naming the element.';
+  'The page did not finish loading what the step needs. Check it with wingman_read; call browse_step again with the same arguments once it is ready, or with pick naming the element.';
 export const FORCED_PAGE_ERROR_LINE =
-  'The page shows an error wingman could not recover from. Look at it with your own snapshot, then call browse_step again with pick or a changed step, or ask the user.';
+  'The page shows an error wingman could not recover from. Look at it with wingman_read, then call browse_step again with pick or a changed step, or ask the user.';
 // r15 D1: the end of a step whose own click already took effect when the page
 // then did not become usable (not ready after the waits, or an error the recover
 // path cannot fix without repeating the act). Static text only.
 export const FORCED_POST_ACTION_LINE =
-  "This step's action already ran, then the page did not become usable for the step and may show an error. Look at it with your own snapshot and do not repeat that action or reload the page. To go on, call browse_step again with only the steps after this one; if the page shows a failure the user needs to know about, tell the user.";
+  "This step's action already ran, then the page did not become usable for the step and may show an error. Look at it with wingman_read and do not repeat that action or reload the page. To go on, call browse_step again with only the steps after this one; if the page shows a failure the user needs to know about, tell the user.";
 export const PICK_UNMATCHED_LINE =
   'The pick matched no single element. Call again with pick using a role and name from candidates, and add nth when several elements share them.';
 export const UNSUPPORTED_OP_LINE =
-  'The active wingman adapter cannot perform this action. Do this step with your own browser tools, then call browse_step again with the remaining steps.';
+  'The active wingman adapter cannot perform this action. Do it with wingman_page (drag or click_at) if that fits, or ask the user, then call browse_step again with the remaining steps.';
 export const STATE_TOO_LARGE_LINE =
-  'The page is too large for one decision. Take your own snapshot, then call browse_step again with pick naming the element to use.';
+  'The page is too large for one decision. Call wingman_read with find, then call browse_step again with pick naming the element to use.';
+
+/** Page text in the second try of a request refused as too big. */
+const RETRY_TEXT_CHARS = 6_000;
 
 const bounceCounts = new Map<string, number>();
 
@@ -489,7 +502,8 @@ interface ChainState {
   // r24 (WP7): the one extra stuck round of this clause ran (this call only;
   // not in chain memory).
   stuckSecondUsed: boolean;
-  waitBegin: string | null; // r24c F3: shortHash(obs.text) when this clause's first wait act ran (this call only, never in chain memory)
+  plainActed: boolean; // this clause's plain open/reload already ran (this call only)
+  waitBegin: string | null; // r24c F3: textSignal(obs) when this clause's first wait act ran (this call only, never in chain memory)
   stuckPending: StuckPending | null;
   // r13 D1 guard 1: the look that consumed the clause's retry was itself a
   // confident none (verb in STUCK_VERBS, target none >= STUCK_NONE_MIN), so a
@@ -673,6 +687,13 @@ function shortHash(s: string): string {
   return (h >>> 0).toString(36);
 }
 
+/** Change evidence reads the opening of the page only, as it did when that was all the text an observation held. */
+function textSignal(obs: Observation): string {
+  return shortHash(obs.text.slice(0, TEXT_SIGNAL_CHARS));
+}
+
+const DEEP_OTP_RE = /\b(one[- ]time (pass)?code|verification code|security code|otp|2-step|two-factor)\b/i;
+
 /** § outcome evidence (widened 2026-09-28, operator: a same-title/same-url
  * click that visibly changes the page — e.g. "click Add Element" twice,
  * which appends a Delete button each time — must NOT read as unchanged).
@@ -681,7 +702,7 @@ function shortHash(s: string): string {
  * its own state and obscured flag. All of it is already on every obs; zero
  * new driver calls. 'no visible change' only when every part matches. */
 function pageSignal(obs: Observation, el?: ElementRecord): string {
-  const parts = [obs.url, obs.title, shortHash(obs.text), String(obs.elements.length)];
+  const parts = [obs.url, obs.title, textSignal(obs), String(obs.elements.length)];
   if (el) parts.push(JSON.stringify(el.state), String(el.obscured ?? false));
   return parts.join('\u0000');
 }
@@ -1805,6 +1826,36 @@ export function validateCheckInput(
   return { ok: true, input: o as unknown as CheckInput };
 }
 
+/** wingman_read validation. */
+export function validateReadInput(
+  x: unknown,
+): { ok: true; input: ReadInput } | { ok: false; message: string } {
+  const o = (x === undefined || x === null ? {} : x) as Record<string, unknown>;
+  if (!isPlainObject(o)) return { ok: false, message: 'arguments must be an object.' };
+  const allowed = new Set(['find', 'url_match', 'offset', 'max_chars']);
+  for (const key of Object.keys(o)) {
+    if (!allowed.has(key)) {
+      return { ok: false, message: `unknown argument ${cut40(key)}; allowed: find, url_match, offset, max_chars.` };
+    }
+  }
+  if (o.find !== undefined && (typeof o.find !== 'string' || o.find.length < 1 || o.find.length > 300)) {
+    return { ok: false, message: 'find must be a non-empty string of at most 300 characters.' };
+  }
+  if (o.url_match !== undefined && (typeof o.url_match !== 'string' || o.url_match.length > 200)) {
+    return { ok: false, message: 'url_match must be a string of at most 200 characters.' };
+  }
+  if (o.offset !== undefined && (!Number.isInteger(o.offset) || (o.offset as number) < 0)) {
+    return { ok: false, message: 'offset must be a whole number, 0 or more.' };
+  }
+  if (
+    o.max_chars !== undefined &&
+    (!Number.isInteger(o.max_chars) || (o.max_chars as number) < 200 || (o.max_chars as number) > READ_MAX_CHARS)
+  ) {
+    return { ok: false, message: `max_chars must be a whole number from 200 to ${READ_MAX_CHARS}.` };
+  }
+  return { ok: true, input: o as unknown as ReadInput };
+}
+
 /** § 3.17 browse_step schema (§ 5.5.1, B2-E2). */
 export interface StepInput {
   goal: string;
@@ -1815,6 +1866,8 @@ export interface StepInput {
   url_match?: string;
   confirm_token?: string;
   takeover?: boolean;
+  /** true, or what the caller wants to know: a finished call returns the page's content. */
+  read?: boolean | string;
   max_steps?: number;
   max_ms?: number;
 }
@@ -1832,13 +1885,13 @@ export function validateStepInput(
   }
   const o = x as Record<string, unknown>;
   const allowed = new Set([
-    'goal', 'step', 'steps', 'values', 'pick', 'url_match', 'confirm_token', 'takeover', 'max_steps', 'max_ms',
+    'goal', 'step', 'steps', 'values', 'pick', 'url_match', 'confirm_token', 'takeover', 'read', 'max_steps', 'max_ms',
   ]);
   for (const key of Object.keys(o)) {
     if (!allowed.has(key)) {
       return {
         ok: false,
-        message: `unknown argument ${cut40(key)}; allowed: goal, steps, step, values, pick, url_match, confirm_token, takeover, max_steps, max_ms.`,
+        message: `unknown argument ${cut40(key)}; allowed: goal, steps, step, values, pick, url_match, confirm_token, takeover, read, max_steps, max_ms.`,
       };
     }
   }
@@ -1890,6 +1943,21 @@ export function validateStepInput(
       }
     }
   }
+  // Normalisation 4: a step that says only "open https://..." supplies its own
+  // address, so it becomes a value; without one, navigate is never offered.
+  if (Array.isArray(stepsNow) && (o.values === undefined || isPlainObject(o.values))) {
+    const vals = (o.values ?? {}) as Record<string, string>;
+    let added = false;
+    for (const s of stepsNow as string[]) {
+      const url = plainOpenUrl(s);
+      if (url === undefined || Object.values(vals).includes(url) || Object.keys(vals).length >= 20) continue;
+      let name = 'direct_url';
+      for (let n = 2; name in vals; n++) name = `direct_url_${n}`;
+      vals[name] = url;
+      added = true;
+    }
+    if (added) o.values = vals;
+  }
   // § 5.5.1 missing-binding check: every `value named x` the goal or steps
   // mention must exist in values.
   const mentioned = `${typeof o.goal === 'string' ? o.goal : ''}\n${
@@ -1917,6 +1985,13 @@ export function validateStepInput(
   if (o.confirm_token !== undefined && (typeof o.confirm_token !== 'string' || o.confirm_token.length > 64)) {
     return { ok: false, message: 'confirm_token must be the string returned by needs_confirmation.' };
   }
+  if (
+    o.read !== undefined &&
+    typeof o.read !== 'boolean' &&
+    (typeof o.read !== 'string' || o.read.length < 1 || o.read.length > 300)
+  ) {
+    return { ok: false, message: 'read must be true, or a string of at most 300 characters saying what to find.' };
+  }
   if (o.takeover !== undefined && typeof o.takeover !== 'boolean') {
     return { ok: false, message: 'takeover must be true or false.' };
   }
@@ -1936,7 +2011,7 @@ export function validateStepInput(
 }
 
 async function runTool(
-  tool: 'wingman_do' | 'wingman_check' | 'browse_step',
+  tool: 'wingman_do' | 'wingman_check' | 'wingman_read' | 'browse_step',
   input: unknown,
   deps: LoopDeps,
 ): Promise<WingmanResult> {
@@ -2055,6 +2130,7 @@ async function runTool(
     stuckSecond?: true;    // r24 WP7: the second stuck round of a clause
     readySkipped?: true;   // r24 WP2: readyP was under the bar and the committed-fresh-click skip let the round act
     pressAfterFill?: true; // r25: the press-after-fill rule pressed the key mechanically (no Jev ask)
+    plainStep?: true;      // an open/reload/wait-for-load step ran without an ask
     waitSatisfied?: true;  // r26: a wait clause whose expected text was already present advanced without waiting
     leftPage?: boolean;    // r14: chain rounds whose last history entry has beforeUrl: did the page leave that document
     recover?: string;      // r15: browse_step rounds where the error rule fired: the validated recover answer
@@ -2073,7 +2149,7 @@ async function runTool(
     title?: string;   // r24b (O1 b): page title, only under deps.logLabels (redacted, cut to 80)
     cursor?: number;
     els?: number;     // O9: the observation's element count
-    text_h?: string;  // O9: shortHash(obs.text), a fingerprint, never the text
+    text_h?: string;  // O9: textSignal(obs), a fingerprint, never the text
     cands?: Array<{ id: string; p: number; role?: string; tag?: string; label?: string }>; // label: r24b (O1 b), only under deps.logLabels
     pickArgs?: { action: string; role?: string; name?: string; key?: string; binding?: string; nth?: number; resolved?: true; why?: 'no-match' | 'multi-match' };
     dialogs?: Array<{ type: 'alert' | 'confirm' | 'prompt' | 'beforeunload'; outcome: 'accept' | 'dismiss' | 'blocked' }>;
@@ -2262,6 +2338,66 @@ async function runTool(
     return FORCED_RESUME_LINE;
   };
 
+  // The driver and page finish() may read for the caller; set once the tab is resolved.
+  let readable: { driver: Driver; pageId: string } | null = null;
+
+  /** The page for the calling agent. Local only: it goes into the tool result, never to Jev or the log. */
+  async function pageContent(
+    from: { driver: Driver; pageId: string },
+    opts: { focus?: string; offset?: number; max: number },
+  ): Promise<PageContent | null> {
+    try {
+      const info = (await from.driver.pages()).find((p) => p.id === from.pageId);
+      let tree: string;
+      if (from.driver.snapshot) {
+        tree = await from.driver.snapshot(from.pageId);
+      } else {
+        const obs = await from.driver.observe(from.pageId);
+        tree = `${obs.text}\n${obs.elements.map((e) => `- ${e.role} "${e.name}"`).join('\n')}`;
+      }
+      const head = { url: scrubUrl(info?.url ?? ''), title: info?.title ?? '', total_chars: tree.length };
+      if (opts.focus !== undefined && tree.length > opts.max) {
+        return { ...head, content: excerptTree(tree, opts.focus, opts.max), excerpt: true };
+      }
+      const start = Math.min(opts.offset ?? 0, tree.length);
+      const end = Math.min(tree.length, start + opts.max);
+      return { ...head, content: tree.slice(start, end), ...(end < tree.length ? { next_offset: end } : {}) };
+    } catch {
+      return null; // a page that cannot be read never changes the call's own result
+    }
+  }
+
+  /** browse_step returns the page when asked to (`read`), and the part around the step whenever it hands back. */
+  async function attachPage(r: WingmanResult): Promise<void> {
+    if (r.reason === 'dialog-open' && r.page === undefined) {
+      const open = deps.session?.blockingDialog();
+      if (open) {
+        const text = `${open.dialog.type} dialog: ${open.dialog.message}`;
+        r.page = { url: '', title: '', content: text, total_chars: text.length };
+      }
+      return;
+    }
+    if (tool !== 'browse_step' || readable === null || mode !== 'on' || r.page !== undefined) return;
+    if (r.reason === 'dialog-open' || r.status === 'needs_confirmation') return;
+    const input = (validated.ok ? validated.input : {}) as StepInput;
+    const wants = input.read !== undefined && input.read !== false;
+    if (r.status === 'done') {
+      if (!wants) return;
+      const page = await pageContent(readable, {
+        ...(typeof input.read === 'string' ? { focus: input.read } : {}),
+        max: READ_DEFAULT_CHARS,
+      });
+      if (page) r.page = page;
+      return;
+    }
+    if (!readable.driver.snapshot) return;
+    const step = chainState
+      ? chainState.clauses[Math.min(chainState.cursor, chainState.N - 1)]
+      : (input.step ?? input.goal);
+    const page = await pageContent(readable, { focus: step, max: HANDBACK_PAGE_CHARS });
+    if (page) r.page = page;
+  }
+
   // Exactly one log record per call; log errors never mask the tool result.
   // Every return path of runTool goes through finish(), so the § 5.5.2 chain
   // memory write-back (delete on done, store otherwise, including the catch)
@@ -2368,6 +2504,7 @@ async function runTool(
         }
       }
     }
+    await attachPage(r);
     try {
       await deps.writeLog(backstopLogRecord(buildLogRecord(r), redaction, backstopHit));
     } catch {
@@ -2413,24 +2550,47 @@ async function runTool(
   }
 
   /** One ask that counts toward cost; enforces the timeout pin. Time-floor checks sit at the call sites. */
+  let jevFocus = ''; // what the current page text was condensed for
   async function askWithCost(
     request: JevRequest,
-    purpose: 'wingman_do' | 'wingman_check' | 'browse_step',
+    purpose: 'wingman_do' | 'wingman_check' | 'wingman_read' | 'browse_step',
     remaining: () => number,
   ): Promise<JevResult> {
     acc.jevCalls += 1;
     const tAsk = now();
     const sent = backstopRequest(request, redaction, backstopHit);
-    const r = await (deps.ask as JevAsk)(sent, {
-      purpose,
-      timeoutMs: Math.min(deps.config.budgets.jev_timeout_ms, remaining() - 500),
-    });
+    const askPurpose = { purpose, timeoutMs: Math.min(deps.config.budgets.jev_timeout_ms, remaining() - 500) };
+    let r = await (deps.ask as JevAsk)(sent, askPurpose);
+    // A request the service still refuses as too big is sent once more with far
+    // less of the page: its opening and the passages about this step.
+    const sentText = (sent.state as { text?: unknown } | null)?.text;
+    if (
+      !r.ok && r.error === 'http' && r.status !== undefined && r.status >= 400 && r.status < 500 &&
+      ![401, 403, 408, 429].includes(r.status) &&
+      typeof sentText === 'string' && sentText.length > RETRY_TEXT_CHARS && remaining() > TIME_FLOOR_MS
+    ) {
+      r = await (deps.ask as JevAsk)(
+        { ...sent, state: { ...(sent.state as object), text: condense(sentText, redaction.redact(jevFocus), RETRY_TEXT_CHARS) } },
+        { purpose, timeoutMs: Math.min(deps.config.budgets.jev_timeout_ms, remaining() - 500) },
+      );
+    }
     if (cur) cur.jevMs += now() - tAsk;
     if (r.ok) {
       acc.inputTokens += r.usage.inputTokens;
       acc.outputTokens += r.usage.outputTokens;
     }
     return r;
+  }
+
+  /** The page text Jev reads: whole when it fits the budget, else condensed to
+   * the step or question. Under policy enforce, one-time-code wording below the
+   * opening (which the page signals do not judge) keeps the ask to the opening. */
+  function jevText(obs: Observation, focus: string): string {
+    jevFocus = focus;
+    const deepOtp =
+      policyModeOf(deps.config) === 'enforce' && DEEP_OTP_RE.test(obs.text.slice(TEXT_SIGNAL_CHARS));
+    const max = fitChars(obs.text, deps.config.budgets.max_text_chars);
+    return condense(obs.text, focus, deepOtp ? Math.min(max, TEXT_SIGNAL_CHARS) : max);
   }
 
   function buildState(
@@ -2440,11 +2600,12 @@ async function runTool(
     values: Record<string, string>,
     step?: string,
     chain?: { stepNumber: number; stepsTotal: number },
+    focus?: string,
   ): object {
     const raw: Record<string, unknown> = {
       url: scrubUrl(obs.url),
       title: obs.title,
-      text: obs.text,
+      text: jevText(obs, step ?? goal ?? focus ?? ''),
       truncated: obs.truncated,
     };
     if (goal !== null) {
@@ -3094,14 +3255,16 @@ async function runTool(
       ? validateDoInput(input)
       : tool === 'browse_step'
         ? validateStepInput(input)
-        : validateCheckInput(input);
+        : tool === 'wingman_read'
+          ? validateReadInput(input)
+          : validateCheckInput(input);
   if (!validated.ok) {
     invalidMessage = validated.message;
     return finish(mk('error', 'invalid-input'));
   }
 
   const callValues: Record<string, string> =
-    tool === 'wingman_check' ? {} : ((validated.input as DoInput | StepInput).values ?? {});
+    tool === 'wingman_check' || tool === 'wingman_read' ? {} : ((validated.input as DoInput | StepInput).values ?? {});
   memory.bind(callValues);
   redaction = compileRedaction(callValues, memory);
 
@@ -3121,7 +3284,7 @@ async function runTool(
     if (mode === 'off') {
       return await finish(mk('fallback', 'mode-off'));
     }
-    if (!deps.ask) {
+    if (!deps.ask && tool !== 'wingman_read') {
       return await finish(mk('fallback', 'no-key'));
     }
     if (deps.lockCheck) {
@@ -3133,6 +3296,14 @@ async function runTool(
     const endpoint = await deps.resolveEndpoint();
     if (!endpoint) {
       return await finish(mk('fallback', 'no-browser'));
+    }
+
+    // The kept connection is a help, never a requirement: without it the call
+    // works on the one visible tab as before.
+    const session = deps.session;
+    if (session) await session.connect(endpoint).catch(() => {});
+    if (session?.blockingDialog()) {
+      return await finish(mk('blocked', 'dialog-open'));
     }
 
     driver = deps.driverFactory(deps.config);
@@ -3161,6 +3332,13 @@ async function runTool(
     if (urlMatch !== undefined) {
       visiblePages = visiblePages.filter((p) => p.url.includes(urlMatch));
     }
+    // The caller's own tab (the one it opened or selected) wins over whatever
+    // tab happens to be in front, e.g. another session's.
+    const own = session ? allPages.find((p) => p.id === session.currentTab) : undefined;
+    if (session && own && (urlMatch === undefined || own.url.includes(urlMatch))) {
+      if (!own.visible) await session.show(own.id).catch(() => {});
+      visiblePages = [own];
+    }
     if (visiblePages.length !== 1) {
       const candidates = visiblePages
         .slice(0, 3)
@@ -3168,7 +3346,18 @@ async function runTool(
       return await finish(mk('ambiguous', 'tab-ambiguous', { candidates }));
     }
     const pageId = visiblePages[0].id;
+    readable = { driver, pageId };
 
+    if (tool === 'wingman_read') {
+      const want = validated.input as ReadInput;
+      const page = await pageContent(readable, {
+        ...(want.find !== undefined ? { focus: want.find } : {}),
+        ...(want.offset !== undefined ? { offset: want.offset } : {}),
+        max: want.max_chars ?? READ_DEFAULT_CHARS,
+      });
+      if (page) pageUrl = page.url;
+      return await finish(page ? mk('done', 'page-read', { page }) : mk('error', 'tool-fault'));
+    }
     if (tool === 'wingman_check') {
       return await finish(await runCheck(pageId, driver, validated.input as CheckInput));
     }
@@ -3216,8 +3405,16 @@ async function runTool(
     if (policy.sensitive) {
       return mk('fallback', policy.reason as Reason);
     }
-    const state = buildState(obs, [], null, {});
-    const request = buildCheckRequest({ state, question: check.question, redact: redaction });
+    const state = buildState(obs, [], null, {}, undefined, undefined, check.question);
+    const sizedCheck = withStateSize(
+      state,
+      (s) => buildCheckRequest({ state: s, question: check.question, redact: redaction }),
+      (p) => p,
+    );
+    if (!sizedCheck.ok) {
+      return mk('fallback', 'state-too-large');
+    }
+    const request = sizedCheck.payload;
     if (remaining() < TIME_FLOOR_MS) {
       return mk('fallback', 'budget-time');
     }
@@ -3282,6 +3479,7 @@ async function runTool(
         stuckUsed: mem?.stuckTried ?? false,
         stuckSecondUsed: false,
         waitBegin: null,
+        plainActed: false,
         stuckPending: null,
         retryNone: false,
         priorClicks: mem?.clicks ?? [],
@@ -3316,6 +3514,7 @@ async function runTool(
         chainState.stuckUsed = false;
         chainState.stuckSecondUsed = false;
         chainState.waitBegin = null;
+        chainState.plainActed = false;
         chainState.priorClicks = [];
         chainState.loginSeen = false;
         // r22 F-2b: the new cursor starts on the SKIPPED clause's response
@@ -3840,7 +4039,7 @@ async function runTool(
         !priorAdvance &&
         WAIT_CLAUSE_RE.test(chain!.clauses[chain!.cursor]) &&
         chain!.waitBegin !== null &&
-        shortHash(obs.text) !== chain!.waitBegin &&
+        textSignal(obs) !== chain!.waitBegin &&
         stepDone >= THRESHOLDS.stepDoneWithWaitEvidence &&
         noulOf('error') < THRESHOLDS.sameDocErrorMax;
       if (priorAdvance || navAdvance || sameDocAdvance || finalNavAdvance || hoverAdvance || stateAdvance || waitAdvance) {
@@ -3974,6 +4173,7 @@ async function runTool(
         chain!.stuckUsed = false;
         chain!.stuckSecondUsed = false;
         chain!.waitBegin = null;
+        chain!.plainActed = false;
         chain!.stuckPending = null;
         chain!.retryNone = false;
         chain!.priorClicks = [];
@@ -4042,7 +4242,7 @@ async function runTool(
       bucket.url = telemetryUrl(obs.url, redaction);
       if (deps.logLabels === true) bucket.title = capLabel(redaction.redact(obs.title));
       bucket.els = obs.elements.length;
-      bucket.text_h = shortHash(obs.text);
+      bucket.text_h = textSignal(obs);
       // § outcome evidence choke point: fills the last act's observed result
       // from this round's fresh obs, before anything reads history.
       history = annotateLastOutcome(history, obs);
@@ -4236,6 +4436,7 @@ async function runTool(
           chain.stuckUsed = false;
           chain.stuckSecondUsed = false;
           chain.waitBegin = null;
+          chain.plainActed = false;
           chain.stuckPending = null;
           chain.retryNone = false;
           chain.priorClicks = [];
@@ -4331,12 +4532,57 @@ async function runTool(
         chain.stuckUsed = false;
         chain.stuckSecondUsed = false;
         chain.waitBegin = null;
+        chain.plainActed = false;
         chain.stuckPending = null;
         if (cur) cur.waitSatisfied = true;
         if (chain.cursor === N) {
           return mk('done', 'goal-met');
         }
         continue; // re-observe and re-evaluate on the next round
+      }
+
+      // A step with one possible reading needs no ask: open this address, reload,
+      // wait for the page to load. Runs after the policy check, so a sensitive
+      // page still ends the call first. A reload right after a click or key press
+      // is left to Jev: it could send a form twice.
+      if (decision === null && chain && participation === 'execute' && mode === 'on') {
+        const plain = parsePlainStep(chain.clauses[chain.cursor], urlBindings(values));
+        const lastVerb = history.length > 0 ? history[history.length - 1].verb : undefined;
+        const resend =
+          chain.responsePage || lastVerb === 'press' || (lastVerb !== undefined && CLICK_FAMILY_OPS.has(lastVerb));
+        let satisfied = false;
+        if (plain !== null && chain.plainActed) {
+          // Opened means the tab left its old address (a redirect counts) or
+          // stands on the wanted one; anything else is Jev's to judge.
+          const wanted = plain.kind === 'open' ? plain.url : plain.kind === 'open-binding' ? values[plain.binding] : undefined;
+          const last = history[history.length - 1];
+          satisfied = wanted === undefined || obs.url !== last?.beforeUrl || sameAddress(obs.url, wanted);
+        } else if (plain?.kind === 'wait-load') {
+          const budget = Math.min(SETTLE_MAX_MS, remaining() - 1000);
+          if (budget > 0) await driver.settle(pageId, budget);
+          satisfied = true;
+        } else if (plain?.kind === 'reload' && hasOp('reload') && !resend && !chain.cursorActed) {
+          chain.plainActed = true;
+          decision = { el: null, verb: 'reload', gate: false };
+        } else if (plain?.kind === 'open' || plain?.kind === 'open-binding') {
+          const binding =
+            plain.kind === 'open-binding'
+              ? plain.binding
+              : Object.keys(values).find((n) => values[n] === plain.url);
+          if (binding !== undefined && hasOp('navigate')) {
+            chain.plainActed = true;
+            decision = { el: null, verb: 'navigate', binding, gate: false };
+          }
+        }
+        if (satisfied) {
+          const stop = await applyChainEarly({ kind: 'advance' }, bucket);
+          bucket.plainStep = true;
+          if (stop.t === 'result') {
+            return stop.result.status === 'done' ? stop.result : mk('done', 'goal-met');
+          }
+          continue;
+        }
+        if (decision !== null) bucket.plainStep = true;
       }
 
       // ---- build the state, ask, and decide (§ 3.7 / § 5.5.2) ----
@@ -4950,7 +5196,7 @@ async function runTool(
         }
         if (chain && decision.el !== null) chain.cursorActed = true;
         // r24c F3: the page text at this clause's first wait (covers Jev waits, rule-5 and recover mechanical waits and a picked wait).
-        if (chain && decision.verb === 'wait' && chain.waitBegin === null) chain.waitBegin = shortHash(obs.text);
+        if (chain && decision.verb === 'wait' && chain.waitBegin === null) chain.waitBegin = textSignal(obs);
         actsByOp[decision.verb] = (actsByOp[decision.verb] ?? 0) + 1;
         // r17: a targetless press's label is the pressed key — there is no
         // element name and no binding.
@@ -5037,4 +5283,8 @@ export async function runCheck(input: unknown, deps: LoopDeps): Promise<WingmanR
 
 export async function runStep(input: unknown, deps: LoopDeps): Promise<WingmanResult> {
   return runTool('browse_step', input, deps);
+}
+
+export async function runRead(input: unknown, deps: LoopDeps): Promise<WingmanResult> {
+  return runTool('wingman_read', input, deps);
 }

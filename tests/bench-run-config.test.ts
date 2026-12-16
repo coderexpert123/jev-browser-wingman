@@ -603,7 +603,7 @@ test('r24b config: the served tool list is the list tool_text_sha256 hashes', as
   const shadow = await listFor({ mode: 'shadow', handoff: { mode: 'optional' } });
   assert.deepEqual(shadow, JSON.parse(JSON.stringify(SERVED_TOOLS)));
   const on = await listFor({ mode: 'on' });
-  assert.deepEqual(on, [JSON.parse(JSON.stringify(SERVED_TOOLS))[2]]);
+  assert.deepEqual(on, JSON.parse(JSON.stringify(SERVED_TOOLS.filter((t) => t.name !== 'wingman_do'))));
 });
 
 // ---- 9 ----

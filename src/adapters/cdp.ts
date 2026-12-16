@@ -13,7 +13,7 @@
 import {
   ACT_TIMEOUT_MS,
   EVAL_TIMEOUT_MS,
-  MAX_ENUMERATED,
+  MAX_ENUMERATED, PAGE_TEXT_MAX,
   NAV_TIMEOUT_MS,
   PRE_CLICK_SETTLE_MS,
   SCROLL_GROWTH_WAIT_MS,
@@ -407,7 +407,7 @@ class CdpDriver implements Driver {
   async observe(pageId: string): Promise<Observation> {
     const value = await this.evalIsolated(
       pageId,
-      buildEnumerateExpression({ maxElements: MAX_ENUMERATED, maxTextChars: 3_000 }),
+      buildEnumerateExpression({ maxElements: MAX_ENUMERATED, maxTextChars: PAGE_TEXT_MAX }),
     );
     if (!value || typeof value !== 'object' || !Array.isArray((value as Observation).elements)) {
       throw new ActFailedError('observe failed');

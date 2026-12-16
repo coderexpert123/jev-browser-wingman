@@ -66,7 +66,7 @@ configuration only; `doctor`'s live checks can still fail (for example
 
 Wingman maps each browsing tool's calls to capability classes through profile files. Shipped profiles cover the common browsing servers; a user profile at `<wingmanHome>/profiles/<id>.json` with the same `id` replaces a shipped one, and `<wingmanHome>/profiles-auto/` holds profiles wingman writes itself after classifying an unknown tool's descriptions on its first session. To cover a new tool, copy a shipped profile, change `id`, `detect.args_contain` and the `tools` map, and drop it in the user profiles directory.
 
-Map each detected setup to an action. Every row keeps the existing tool registered.
+Map each detected setup to an action. Wingman needs no other browser tool: it acts, reads, answers dialogs, manages tabs and takes screenshots. Ask the user whether to keep an existing one; every row below keeps it registered.
 
 | Detected setup | Action |
 |---|---|
@@ -76,7 +76,7 @@ Map each detected setup to an action. Every row keeps the existing tool register
 | A running debuggable Chrome (its `/json/version` answers) | Attach to that endpoint; never launch. |
 | Playwright `--extension` or the Claude in Chrome extension | No endpoint exists; use the package's own profile. The extension bridge is a later adapter. |
 | A cloud CDP endpoint | Use the raw CDP adapter via `WINGMAN_CDP_ENDPOINT`. |
-| Nothing detected | Run `jev-browser-wingman chrome ensure`; wingman starts its own Chrome. |
+| Nothing detected | Register wingman alone; its first call starts the shared Chrome. |
 
 ## Ask the user
 
@@ -88,7 +88,7 @@ Ask before configuring; never guess these:
 
 ## Shared browser
 
-By default the `with-browser` wrap launches the shared browser on `profile_dir` and `port` at the first call to the wrapped tool; the wingman server itself never launches a browser, so without a wrap run `jev-browser-wingman chrome ensure`. Alternatively it attaches to the browsing tool's own browser through that tool's debugging endpoint.
+By default the `with-browser` wrap launches the shared browser on `profile_dir` and `port` at the first call to the wrapped tool; the wingman server launches the same one at its own first call when `handoff.mode` is `forced`. In `optional` mode it never launches a browser, so run `jev-browser-wingman chrome ensure`. Alternatively it attaches to the browsing tool's own browser through that tool's debugging endpoint.
 
 Extension case: the browsing tool drives the browser through an extension and exposes no endpoint. Start a Chromium-family browser on a dedicated profile dir with `--remote-debugging-port=<port>` (Chrome 136+ ignores that flag on the default profile), install the extension in that profile, and set `port` and `profile_dir` in wingman's config to match.
 
@@ -111,13 +111,13 @@ Opt out with `"handoff": {"mode": "optional"}` in config.
 `browse_step` decides each action from the step text you pass. Two phrasing rules prevent the most common failure:
 
 - **Repeat counts stay inside one step.** When a step repeats an action a fixed number of times (e.g. "click the Add button twice"), keep the count word inside that single step entry. Splitting it into separate bare "click the Add button" steps loses the count — the decision service cannot tell when to stop and may over-act, producing real side effects on the page (e.g. dozens of extra clicks).
-- **Fallback while progressing.** `browse_step` can report `fallback`/`budget-steps` while making continuous, real, observable progress on a click-family step. Each retry compounds real side effects. When a result reports fallback after making progress, take a snapshot with your own browser tools to see the current page state before calling `browse_step` again.
+- **Fallback while progressing.** `browse_step` can report `fallback`/`budget-steps` while making continuous, real, observable progress on a click-family step. Each retry compounds real side effects. When a result reports fallback after making progress, call `wingman_read` to see the current page state before calling `browse_step` again.
 
 Self-correcting an over-executed step is done with another `browse_step` call (e.g. "delete the extra elements"), never with the raw click tool — it is withheld in forced mode. Using `script` to bypass handoff defeats the purpose of the wrap.
 
 A `post-action` note means the step's action already ran and the page then failed
-to become usable. Do not repeat that action and do not reload the page: take a
-snapshot with your own tools, then call `browse_step` again with only the steps
+to become usable. Do not repeat that action and do not reload the page: call
+`wingman_read`, then call `browse_step` again with only the steps
 after that one.
 
 ## Configure
@@ -135,7 +135,7 @@ Config lives at `<wingmanHome>/config.json`, by default `~/.jev-browser-wingman/
 | `secrets_file` | string or null | null | as `profile_dir`; KEY=VALUE lines; only `TYPESAFE_API_KEY` is read |
 | `plugin` | string or null | null | as `profile_dir`; path to a module exporting `wingmanPlugin` |
 | `sensitive_hosts` | object | `{}` | keys from `banking`, `payments`, `webmail`, `identity`, `government`, `tax`, `health`; values are arrays of host suffixes |
-| `budgets` | object | see rule | integer keys, each optional, defaults in parentheses: `max_steps` 1–24 (24), `max_ms` 5000–120000 (90000), `jev_timeout_ms` 1000–10000 (10000), `max_elements` 20–240 (240), `max_text_chars` 0–3000 (3000), `max_state_chars` 2000–24000 (24000) |
+| `budgets` | object | see rule | integer keys, each optional, defaults in parentheses: `max_steps` 1–24 (24), `max_ms` 5000–120000 (90000), `jev_timeout_ms` 1000–10000 (10000), `max_elements` 20–240 (240), `max_text_chars` 0–60000 (60000), `max_state_chars` 2000–90000 (90000) |
 | `gate` | object | `{ mode: "off" }` | only key `mode`: `"off"` (default) or `"confirm"`; `confirm` turns on the irreversible-action gate |
 | `policy` | object | `{ mode: "off" }` | only key `mode`: `"off"` (default) or `"enforce"`; `enforce` fails closed on sensitive pages |
 | `takeover` | object | `{ threshold: 0.7, mode: "auto", retry: true }` | keys `threshold`: number 0.5–0.95, `mode`: `"auto"` (act on a lower-confidence pick itself) or `"offer"` (return an offer the caller accepts with `takeover: true`), `retry`: boolean; tunes `browse_step`, leave at the defaults unless you are tuning |
@@ -207,7 +207,7 @@ For a typical Claude Code entry of the common browsing server the output is exac
 {"type":"stdio","command":"jev-browser-wingman","args":["with-browser","--","npx","-y","@playwright/mcp@0.0.80","--browser","chrome"],"env":{}}
 ```
 
-The shared browser then starts at the first call the caller makes to a retained browsing tool, not at session start, in the `window` mode of the config. A `browse_step` call before that returns `fallback` with reason `no-browser`, so run `jev-browser-wingman chrome ensure` once first. Codex's wrapped table also adds `startup_timeout_sec = 60`.
+The shared browser then starts at the first call the caller makes to a retained browsing tool or to wingman, not at session start, in the `window` mode of the config. Codex's wrapped table also adds `startup_timeout_sec = 60`.
 
 `with-chrome` is a deprecated alias for `with-browser` that still works; prefer `with-browser`.
 

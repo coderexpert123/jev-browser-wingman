@@ -18,7 +18,7 @@ With two runs per task, read the differences as indicative, not statistically es
 
 ## How it works
 
-On its own, wingman is a complete browser-use tool. The agent sends one tool, `browse_step`, a goal and its steps; wingman observes the page, asks Jev which element to act on, acts, and checks the result. Its driving layer is bundled: the default adapter uses the packaged playwright-core, and a raw-CDP adapter speaks the browser protocol directly. Wingman does not need any other browser-use tool.
+On its own, wingman is a complete browser-use tool. The agent sends `browse_step` a goal and its steps; wingman observes the page, asks Jev which element to act on, acts, and checks the result. It reads the page with `wingman_read`, asks a yes/no question with `wingman_check`, and uses `wingman_page` for tabs, dialogs, screenshots and dragging. Its driving layer is bundled: the default adapter uses the packaged playwright-core, and a raw-CDP adapter speaks the browser protocol directly. Wingman does not need any other browser-use tool.
 
 Wingman can also sit in front of an existing browser tool, which is an MCP server such as Playwright MCP. It hides that tool's page-action tools from the agent and keeps its reading, tab, dialog and a few other tools. This `with-browser` mode is optional; skip it unless you want to keep another browsing server.
 
@@ -26,7 +26,7 @@ For each step that needs an element, wingman looks at the page and asks Jev whic
 
 ```
 agent -> MCP client
-           |-- [jev-browser-wingman mcp]  ->  browse_step   (standalone; all you need)
+           |-- [jev-browser-wingman mcp]  ->  browse_step, wingman_read, wingman_check, wingman_page   (standalone; all you need)
                               |
                               v
           one shared, debuggable Chromium-family browser
@@ -109,10 +109,10 @@ jev-browser-wingman doctor --plan [--client <claude|codex|opencode|agy|devin|cur
 | A debuggable Chrome already running, Chrome DevTools MCP with `--browserUrl`, or Playwright MCP with `--cdp-endpoint` | Wingman attaches to that endpoint and never launches. Set `port` in the config to the endpoint's port, register wingman, set `"mode": "on"`, and launch the browsing entry through `with-browser` as in the recipe below so its action tools are hidden. |
 | Extension-based tools (Playwright `--extension`, browser extensions) | They expose no endpoint. Start a browser on a dedicated profile with `--remote-debugging-port`, install the extension in that profile, and set `port` and `profile_dir` to match. Chrome 136+ ignores that flag on the default profile. `doctor --plan` prints the deny entries that withhold the tool's actions where the client supports them (Claude Code, opencode). |
 | Cloud or remote CDP browser | Set `"adapter": "cdp"` and the `WINGMAN_CDP_ENDPOINT` environment variable for the wingman server. |
-| No browser tooling installed | Register wingman and set `"mode": "on"`. Run `jev-browser-wingman chrome ensure` before use; it starts a Chrome on `profile_dir` and `port`, shown per the `window` setting. |
+| No browser tooling installed | Register wingman and set `"mode": "on"`. In hand-off mode, the default, the first call starts a Chrome on `profile_dir` and `port`, shown per the `window` setting. |
 | Other MCP clients (codex, opencode, agy, devin, cursor) | Run `doctor --plan --client <id>`. Registration snippets are in [INSTALL-FOR-AGENTS.md](INSTALL-FOR-AGENTS.md#register-per-client). |
 | Any other browsing MCP server | Add a capability profile. Recipe below. |
-| Library use | `main` is `dist/src/lib.js`; `createWingman()` returns `do`, `check` and `step`. |
+| Library use | `main` is `dist/src/lib.js`; `createWingman()` returns `step`, `read`, `check`, `page` and `do`. |
 
 ### Recipe: Claude Code + Playwright MCP
 
@@ -132,7 +132,7 @@ Then create `~/.jev-browser-wingman/config.json` (make the directory if it does 
 
 Remove any launch flag the profile names, such as `--user-data-dir`, from your old arguments, because wingman owns the shared browser; `doctor --plan` prints your entry already stripped. If you want your logged-in state to carry over, set `profile_dir` in the config to the old `--user-data-dir` value. Export `TYPESAFE_API_KEY` in the environment your client starts from, and in the shell where you run `doctor`. Restart the client so it re-reads the tool list.
 
-The launched entry starts the shared browser only when the caller first uses one of the Playwright tools that stay with it, such as a snapshot. Run `jev-browser-wingman chrome ensure` once before you start, or the first `browse_step` can hand the step back with status `fallback` and reason `no-browser`.
+The shared browser starts at the first call to wingman or to one of the Playwright tools that stay with the caller.
 
 ### Recipe: any other browsing MCP server
 
@@ -172,15 +172,23 @@ The `--plan` run confirms the rest. It lists the setup outcomes it checks, label
 
 `browse_step` is the default tool in hand-off mode. It takes the goal and its ordered remaining steps and runs them across pages: clicks, typing, selects, keys, hovers, scrolling, waits, going back, file attachments and opening supplied web addresses. When it cannot decide which element a step means, it returns the step with candidate elements.
 
-The caller then calls again and names the element by role and name in the `pick` argument (an optional input that points at one candidate). Unfinished results carry `progress`. A call with the same arguments resumes from there.
+The caller then calls again and names the element by role and name in the `pick` argument (an optional input that points at one candidate). The result also carries the part of the page around that step in `page`. Unfinished results carry `progress`. A call with the same arguments resumes from there.
+
+Set `read` on a `browse_step` call to get the page back when the steps are done: `true` for the page, or a phrase such as `"total price"` for the matching parts. Acting and reading then take one call.
+
+Jev sees up to 60,000 characters of the page. On a longer page wingman sends the opening plus the passages that share words with the step or question, picked on your machine. Steps with one possible reading (open this address, reload, wait for the page to load) run without asking Jev.
+
+`wingman_read` returns the page's accessibility tree as text, whole, in pieces (`offset`) or only the parts matching `find`. It sends nothing to the decision service, and typed passwords are masked.
+
+`wingman_page` opens, lists, selects and closes tabs, answers alerts, confirms and prompts, takes screenshots, drags, clicks at a position and lists what the page logged. The tab a caller opens or selects stays its own, so two agents can share one browser. It sends nothing to the decision service.
 
 `wingman_do` carries out one bounded goal on the already-open page: choose the right row, fill a form from values you pass, or click through a short wizard. It never navigates to URLs, opens or closes tabs, signs in, or reads pages for you. Values are typed locally and never sent to the decision service.
 
-`wingman_check` answers one yes/no question about the visible page as a probability in `answer`. It is read-only and never clicks or types.
+`wingman_check` answers one yes/no question about the open page as a probability in `answer`. It is read-only and never clicks or types.
 
-With `mode` on and the default `handoff.tools` of `"browse-only"`, the server lists and serves only `browse_step`. Set `"handoff": {"tools": "all"}` to list all three. In `optional` handoff mode the default is `"all"`. With `mode` absent or `"off"` the server lists no tools.
+With `mode` on and the default `handoff.tools` of `"browse-only"`, the server lists and serves every tool except `wingman_do`, a second way to act. Set `"handoff": {"tools": "all"}` to list that too. In `optional` handoff mode the default is `"all"`. With `mode` absent or `"off"` the server lists no tools.
 
-All three tools return these statuses:
+`browse_step`, `wingman_do`, `wingman_read` and `wingman_check` return these statuses (`wingman_page` returns `ok` and, when false, `error`):
 
 | status | meaning |
 |---|---|
@@ -190,7 +198,7 @@ All three tools return these statuses:
 | login | page asks for sign-in; tool stops before any credential surface |
 | ambiguous | target probability below threshold; candidates returned |
 | error | page shows an error after an action, or a tool fault |
-| fallback | the tool handed the step back: the caller should do it with its own browser tools. Reasons: no browser, no key, circuit breaker open (a failure guard supplied by a plugin), sensitive surface, shadow mode (the wingman decides but acts on nothing), budget exhausted |
+| fallback | the tool handed the step back; `note` says what to do next. Reasons: no browser, no key, circuit breaker open (a failure guard supplied by a plugin), sensitive surface, shadow mode (the wingman decides but acts on nothing), budget exhausted |
 
 Labels in results are untrusted page text. Confirm tokens (see Security model) flow through MCP or the library; the CLI has no confirm-token flag.
 
@@ -199,7 +207,7 @@ Labels in results are untrusted page text. Confirm tokens (see Security model) f
 `browse_step` decides each action from the step text you pass. Two rules prevent the most common failures.
 
 - **Keep repeat counts inside one step.** Write "click the Add button twice" as one step. Splitting it into bare "click the Add button" steps loses the count and can over-act with real side effects.
-- **Look before retrying a handed-back step.** A `fallback` result can follow real progress, and each retry compounds side effects. Take a snapshot with your own tools first.
+- **Look before retrying a handed-back step.** A `fallback` result can follow real progress, and each retry compounds side effects. Call `wingman_read` first.
 
 Some results carry a `post-action` note, which means the step's action already ran. In that case do not repeat the action or reload. Call again with only the later steps.
 
@@ -207,13 +215,15 @@ Fix an over-executed step with another `browse_step` call, never with a raw clic
 
 ## Security model
 
-Values typed into the page never leave the machine. By default, wingman sends page content to TypeSafe on all pages, including sensitive ones (banking, mail). Set `policy.mode: 'enforce'` to fail closed on sensitive pages: a policy hit (host categories, login paths, password and OTP page signals) returns `fallback` before any data leaves. The result carries a note telling the calling agent to take that step with its own browser tools. A policy change therefore reaches caller behavior without a session restart.
+Values typed into the page never leave the machine. By default, wingman sends page content to TypeSafe on all pages, including sensitive ones (banking, mail). Set `policy.mode: 'enforce'` to fail closed on sensitive pages: a policy hit (host categories, login paths, password and OTP page signals) returns `fallback` before any data leaves. The result carries a note telling the calling agent to name the element with `pick`, which sends nothing, or to ask the user. A policy change therefore reaches caller behavior without a session restart.
 
 The server also remembers each value it is handed, in memory only, while it runs. A later call replaces that value with its binding name in page text and step text, even when the call does not bind it again. The memory keeps the 1,024 most recently bound values and starts empty when the server restarts.
 
 An irreversible gate requires a single-use `confirm_token` bound to page URL, element fingerprint and verb before submit-like actions execute.
 
-What leaves the machine: origin and path (no query or fragment), title, element roles and labels (≤80 chars), the text excerpt, the goal, the names of the values you pass (never the values) with their type hints, and a verb-plus-label history. Never leaves: values, hidden or prefilled input values, cookies, storage, screenshots, password fields. Page text is data, never instructions. Jev returns probabilities and no text, so an injected instruction can only bias a choice among a limited set of candidates.
+What leaves the machine: origin and path (no query or fragment), title, element roles and labels (≤80 chars), up to 60,000 characters of page text (`budgets.max_text_chars`), the goal, the names of the values you pass (never the values) with their type hints, and a verb-plus-label history. Never leaves: values, hidden or prefilled input values, cookies, storage, screenshots, password fields. Page text is data, never instructions. Jev returns probabilities and no text, so an injected instruction can only bias a choice among a limited set of candidates.
+
+That list covers the decision service. Separately, `wingman_read`, `wingman_page` and `read` on `browse_step` return page content to the agent that called them, and so to that agent's model provider. This includes text already in form fields, screenshots, console lines, and the titles and full addresses of every open tab.
 
 ## Configuration
 
@@ -230,7 +240,7 @@ Machine-local config at `<wingmanHome>/config.json` (default `~/.jev-browser-win
 | `secrets_file` | string or null | null | as `profile_dir`; KEY=VALUE lines; only `TYPESAFE_API_KEY` is read |
 | `plugin` | string or null | null | as `profile_dir`; path to a module exporting `wingmanPlugin` |
 | `sensitive_hosts` | object | `{}` | keys from `banking`, `payments`, `webmail`, `identity`, `government`, `tax`, `health`; values are arrays of host suffixes |
-| `budgets` | object | see rule | integer keys, each optional, defaults in parentheses: `max_steps` 1–24 (24), `max_ms` 5000–120000 (90000), `jev_timeout_ms` 1000–10000 (10000), `max_elements` 20–240 (240), `max_text_chars` 0–3000 (3000), `max_state_chars` 2000–24000 (24000) |
+| `budgets` | object | see rule | integer keys, each optional, defaults in parentheses: `max_steps` 1–24 (24), `max_ms` 5000–120000 (90000), `jev_timeout_ms` 1000–10000 (10000), `max_elements` 20–240 (240), `max_text_chars` 0–60000 (60000), `max_state_chars` 2000–90000 (90000) |
 | `gate` | object | `{ mode: "off" }` | deprecated and ignored: accepted so old config files still load; the irreversible-action gate follows `policy.mode` |
 | `policy` | object | `{ mode: "off" }` | only key `mode`: `"off"` (default) or `"enforce"`; `enforce` is the single security flag: it fails closed on sensitive pages (host, login path, page signals), ends calls at sign-in pages with status `login`, and turns on the irreversible-action gate |
 | `takeover` | object | `{ threshold: 0.7, mode: "auto", retry: true }` | keys `threshold`: number 0.5–0.95, `mode`: `"auto"` (act on a lower-confidence choice itself) or `"offer"` (return an offer the caller accepts with `takeover: true`), `retry`: boolean; tunes `browse_step`, leave at the defaults unless you are tuning |

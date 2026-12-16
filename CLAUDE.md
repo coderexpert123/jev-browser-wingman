@@ -449,3 +449,20 @@ probe if it returns.
   `tests/adapter-cdp.test.ts` "observe matches the pinned form.html table"
   (it now expects `placeholder`/`htmlId`/`obscured` explicitly), and r22
   verification ran it green twice on a quiet box.
+
+- **Reds on unchanged 0.4.2 too (2026-12-16, one file at a time, two runs each side
+  on Windows):** `bench-browse` "r22 F-3: the forced engagement line carries the
+  post-action exception", and `chrome-cmd` "show and hide move the real window"
+  (`no visible Chrome window found for the owner pid`).
+- The `readme-bench` gate prints `block differs from no results` in any clone,
+  because `bench/results/` is not committed.
+
+## Open issues (0.5.0 review, 2026-12-16; not confirmed by a test yet)
+
+- `wingman_page` returns full tab addresses, so a sign-in code in a query string
+  reaches the calling agent; `wingman_read` trims them.
+- If answering a dialog fails because it is already gone, its entry is not cleared
+  and can block `browse_step` until the server restarts. Chrome's own "dialog
+  closed" event normally clears it.
+- With policy on, a drag's drop point, accepting a dialog and opening an address are
+  not checked by the irreversible-action gate.

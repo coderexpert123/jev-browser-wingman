@@ -479,7 +479,7 @@ function enumerate(opts: { maxElements: number; maxTextChars: number }): unknown
   }
 
   var text = textExcerpt(opts.maxTextChars);
-  var signals = computeSignals(text);
+  var signals = computeSignals(text.slice(0, 3000)); // the opening only (TEXT_SIGNAL_CHARS); the loop handles deeper one-time-code text
 
   // r17 (D2): the focused element, computed once beside textExcerpt — evidence
   // for the loop's focus-changed promotion; evidence-only, never sent to Jev.

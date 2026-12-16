@@ -24,7 +24,7 @@ export const SENSITIVE_HOST_CATEGORIES = ['banking', 'payments', 'webmail', 'ide
 export type SensitiveHostCategory = (typeof SENSITIVE_HOST_CATEGORIES)[number];
 
 export const REASONS = {
-  done: ['goal-met', 'answered'],
+  done: ['goal-met', 'answered', 'page-read', 'page-action'],
   needs_confirmation: ['irreversible-heuristic', 'irreversible-jev'],
   blocked: ['captcha', 'page-blocked', 'dialog-open', 'covered-target', 'lock-held', 'busy'],
   login: ['login-page'],
@@ -86,7 +86,7 @@ export interface Observation {
   elements: ElementRecord[];
   forms: FormRecord[];
   signals: PageSignals;
-  text: string;              // visible text excerpt, ≤ max_text_chars
+  text: string;              // visible text, ≤ PAGE_TEXT_MAX; the loop condenses it to max_text_chars before any ask
   truncated: boolean;        // true when more than MAX_ENUMERATED candidates existed
   // r17: the focused element at enumerate time ({path, role, name}).
   // Evidence-only — never sent to Jev (buildState does not carry it).
@@ -117,6 +117,10 @@ export interface Driver {
    * r17b (F3): a check/uncheck whose click flipped the control returns 'checked'/'unchecked' — the act's own state-change result, stored as the history entry's `result` (evidence, like a landed fill's 'filled'). Any other op returns void; a non-flipping check falls back to the loop's fresh-observation annotation. */
   act(pageId: string, elementId: string | null, op: Op, value?: string): Promise<void | string>;
   settle(pageId: string, budgetMs: number): Promise<{ settled: boolean; ms: number }>;
+  /** The page's accessibility tree as indented text, for the calling agent only (never sent to the decision service). Optional: without it the loop falls back to the observation's text and elements. */
+  snapshot?(pageId: string): Promise<string>;
+  /** Press at a viewport position and, with `to`, drag to it before releasing. Optional: only wingman_page uses it. */
+  pointer?(pageId: string, from: { x: number; y: number }, to: { x: number; y: number } | null): Promise<void>;
   onDialog(handler: (e: DialogEvent) => void): void;
   /** r17 (C5, required): answer the page's currently open JavaScript dialog — accept or dismiss per the step's own text. */
   answerDialog(pageId: string, accept: boolean): Promise<void>;
@@ -128,6 +132,15 @@ export interface DoInput {
   max_steps?: number; max_ms?: number;
 }
 export interface CheckInput { question: string; url_match?: string }
+export interface ReadInput { find?: string; url_match?: string; offset?: number; max_chars?: number }
+
+/** Page content returned to the calling agent. Untrusted page text; local only. */
+export interface PageContent {
+  url: string; title: string; content: string;
+  total_chars: number;
+  excerpt?: true;          // only the parts matching the request are here
+  next_offset?: number;    // read again from here for the rest
+}
 
 export interface WingmanResult {
   status: Status;
@@ -149,6 +162,7 @@ export interface WingmanResult {
   progress?: { step_index: number; steps_done: number; steps_total: number };
   missing_binding?: string;           // a binding NAME, never a value
   cost: { jev_calls: number; input_tokens: number; output_tokens: number; ms: number };
+  page?: PageContent;                 // wingman_read, browse_step with `read`, and browse_step hand-backs
   labels_untrusted: true;
 }
 
@@ -170,12 +184,13 @@ export type JevAsk = (request: JevRequest, opts: JevAskOptions) => Promise<JevRe
 
 export type LockCheckResult = { ok: true } | { ok: false; reason: 'lock-held' };
 export interface WingmanLogRecord {
-  ts: string; tool: 'wingman_do' | 'wingman_check' | 'browse_step'; mode: 'off' | 'shadow' | 'on'; adapter: string;
+  ts: string; tool: 'wingman_do' | 'wingman_check' | 'wingman_read' | 'wingman_page' | 'browse_step'; mode: 'off' | 'shadow' | 'on'; adapter: string;
   status: Status; reason: Reason; steps: number; host: string; gate_hits: number;
   jev_calls: number; input_tokens: number; output_tokens: number; ms: number;
   would?: { verb: Op; role: string };   // shadow mode only
   progress?: { step_index: number; steps_done: number; steps_total: number };
   pick?: true;
+  page_action?: string;                 // wingman_page only
   acts_by_op?: Partial<Record<Op, number>>;
   // Candidate labels and the page title are page text. They are kept out of log.jsonl unless the wingman server runs with WINGMAN_LOG_LABELS=1 (the bench sets it; r24b O1 b); then they appear only on the round fields below, redacted then cut (label 40, title 80). step_review keeps only the count.
   step_review?: { why: string; candidates: number };

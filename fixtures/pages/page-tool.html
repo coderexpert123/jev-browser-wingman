@@ -1,0 +1,12 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Fixture page tool</title><style>body{margin:0;height:2400px}.box{position:absolute;width:120px;height:60px;border:1px solid}</style></head><body>
+<div class="box" id="card" draggable="true" style="left:20px;top:20px" ondragstart="event.dataTransfer.setData('text','card')">Blue card</div>
+<div class="box" id="zone" style="left:320px;top:20px" ondragover="event.preventDefault()" ondrop="event.preventDefault();document.getElementById('log').textContent='dropped '+event.dataTransfer.getData('text')">Done column</div>
+<canvas id="map" width="200" height="100" style="position:absolute;left:20px;top:120px;border:1px solid" onclick="document.getElementById('log').textContent='map '+event.offsetX"></canvas>
+<form action="/pay" onsubmit="event.preventDefault();document.getElementById('log').textContent='paid'"><button type="submit" style="position:absolute;left:20px;top:260px;width:120px;height:40px">Pay now</button></form>
+<input type="password" id="pw" style="position:absolute;left:20px;top:320px" value="hunter2-secret" aria-label="Password">
+<button type="button" style="position:absolute;left:20px;top:360px" onclick="window.open('/doctor.html')">Open helper tab</button>
+<button type="button" style="position:absolute;left:180px;top:360px" onclick="document.getElementById('log').textContent='said '+prompt('Your name?')">Ask name</button>
+<output id="log" style="position:absolute;left:20px;top:420px"></output>
+<p style="position:absolute;top:2300px">Bottom line of the page</p>
+<script>console.warn('fixture warning 41'); setTimeout(() => { throw new Error('fixture failure 42'); }, 0);</script>
+</body></html>
