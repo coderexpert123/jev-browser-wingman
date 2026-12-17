@@ -121,7 +121,7 @@ export const SCROLL_GROWTH_POLL_MS = 200;
 export const TIME_FLOOR_MS = 1_500;      // stop before any step when less than this remains
 export const TYPESAFE_DEFAULT_BASE_URL = 'https://api.typesafe.ai';
 export const TYPESAFE_PATH = '/v1/systemone';
-export const TYPESAFE_MODEL = 'jev-latest';
+export const TYPESAFE_MODEL = 'jev-1.16.0'; // pinned 2026-12-18; the 'jev-latest' alias moves without notice
 export const POLICY_SELF_TEST_HOST = 'accounts.google.com';
 // Forced handoff (spec 2026-09-26-wingman-forced-handoff § 5.3, § 5.8a, § 5.9). No browsing product is named here.
 export const HANDOFF_MODES = ['optional', 'forced'] as const;

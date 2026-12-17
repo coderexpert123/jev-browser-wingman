@@ -114,7 +114,7 @@ test('a hung server reports timeout within the budget', async () => {
   }
 });
 
-test('sends Bearer auth and the jev-latest model', async () => {
+test('sends Bearer auth and the jev-1.16.0 model', async () => {
   const stub = await startTypeSafeStub(() => ({ status: 200, body: { answers: { done: { noul: 0.5 } } } }));
   try {
     const ask = createDefaultAsk({ apiKey: 'secret-key', baseUrl: stub.url, sleep: noSleep });
@@ -122,7 +122,7 @@ test('sends Bearer auth and the jev-latest model', async () => {
     assert.equal(stub.requests.length, 1);
     const req = stub.requests[0] as { headers: Record<string, string>; body: { model: string } };
     assert.equal(req.headers.authorization, 'Bearer secret-key');
-    assert.equal(req.body.model, 'jev-latest');
+    assert.equal(req.body.model, 'jev-1.16.0');
   } finally {
     await stub.close();
   }
