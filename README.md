@@ -182,6 +182,8 @@ Jev sees up to 60,000 characters of the page. On a longer page wingman sends the
 
 `wingman_page` opens, lists, selects and closes tabs, answers alerts, confirms and prompts, takes screenshots, drags, clicks at a position and lists what the page logged. The tab a caller opens or selects stays its own, so two agents can share one browser. It sends nothing to the decision service.
 
+`open` puts the new tab in its own window, so each caller's page stays visible while another caller works. A plugin can say which tabs are in use and when a caller may act. `takenTabs()` returns the ids of tabs that other live callers work in, and wingman never uses them or any popup opened from them. `turn({ tool, action, acting, tabId, host })` is called for each call that has settled on a tab. When `acting` is true it may wait, up to about 30 seconds, and then answers `{ ok: true }` or `{ ok: false, message }`. A plugin without these two functions changes nothing.
+
 `wingman_do` carries out one bounded goal on the already-open page: choose the right row, fill a form from values you pass, or click through a short wizard. It never navigates to URLs, opens or closes tabs, signs in, or reads pages for you. Values are typed locally and never sent to the decision service.
 
 `wingman_check` answers one yes/no question about the open page as a probability in `answer`. It is read-only and never clicks or types.
@@ -238,7 +240,7 @@ Machine-local config at `<wingmanHome>/config.json` (default `~/.jev-browser-win
 | `port` | integer 1024–65535 | 9222 | |
 | `chrome_path` | string or null | null | as `profile_dir` |
 | `secrets_file` | string or null | null | as `profile_dir`; KEY=VALUE lines; only `TYPESAFE_API_KEY` is read |
-| `plugin` | string or null | null | as `profile_dir`; path to a module exporting `wingmanPlugin` |
+| `plugin` | string or null | null | as `profile_dir`; path to a module exporting `wingmanPlugin` (optional functions: `ask`, `lockCheck`, `takenTabs`, `turn`, `log`) |
 | `sensitive_hosts` | object | `{}` | keys from `banking`, `payments`, `webmail`, `identity`, `government`, `tax`, `health`; values are arrays of host suffixes |
 | `budgets` | object | see rule | integer keys, each optional, defaults in parentheses: `max_steps` 1–24 (24), `max_ms` 5000–120000 (90000), `jev_timeout_ms` 1000–10000 (10000), `max_elements` 20–240 (240), `max_text_chars` 0–60000 (60000), `max_state_chars` 2000–90000 (90000) |
 | `gate` | object | `{ mode: "off" }` | deprecated and ignored: accepted so old config files still load; the irreversible-action gate follows `policy.mode` |

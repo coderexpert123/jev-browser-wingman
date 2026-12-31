@@ -599,6 +599,12 @@
   ever the active step text — the shipped e2e clauses deliberately say
   `cancel`/`accept` for this reason (WP-C note 1).
 
+## Sharing one browser (0.6.0: turns.ts)
+
+- `takenTabs`/`turn` are applied in both `loop.ts` and `page-tool.ts` through `turns.ts` (a throw = nothing taken, turn granted; the plugin leaves the caller's own claim out, so a current tab it names IS taken). `finish()` overwrites `note` for non-done `wingman_do`/`browse_step`, so a lock-held sentence is carried in the `turnMessage` closure, tested ahead of the other note branches.
+- `session.currentTab` is set only after `turn` grants, and a refused turn leaves it, so the retry after a busy site acts on the same page (a tab another caller holds is in the taken set and is skipped everywhere); setting it earlier let a refused caller close the other's tab. A popup is taken when its opener is (`takenSet` walks `BrowserSession.openers()`, the current tab included: a caller whose idle tab was taken over still follows that tab's popups). `close` never falls back to another tab when the current one is taken. Without a session (library use) openers are unknown.
+- `wingman_page open` makes a window per tab (`newWindow`, `background`, no activate). Visibility is only discriminating in new headless (a background tab of a shared window reads `hidden`). Headed macOS with the launch flags reads every tab `visible` and moves the off-screen window on screen; headed macOS without the anti-backgrounding flags read one of two overlapped new windows as `hidden` (2026-12-31).
+
 ## KB-flag discipline (in-src)
 
 - **KB-flag polarity: flip = restore PRE-fix behaviour**, so the new path

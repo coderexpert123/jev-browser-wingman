@@ -183,6 +183,16 @@ export interface JevAskOptions { purpose: string; timeoutMs?: number }
 export type JevAsk = (request: JevRequest, opts: JevAskOptions) => Promise<JevResult>;
 
 export type LockCheckResult = { ok: true } | { ok: false; reason: 'lock-held' };
+
+/** What a plugin's `turn` is told about a call that settled on a tab. */
+export interface TurnContext {
+  tool: string;
+  action?: string;      // wingman_page only
+  acting: boolean;      // true: the call will change the page, so it waits for its turn on the host
+  tabId: string;
+  host: string;         // URL.hostname; '' for about:blank and data:
+}
+export type TurnResult = { ok: true } | { ok: false; message: string };
 export interface WingmanLogRecord {
   ts: string; tool: 'wingman_do' | 'wingman_check' | 'wingman_read' | 'wingman_page' | 'browse_step'; mode: 'off' | 'shadow' | 'on'; adapter: string;
   status: Status; reason: Reason; steps: number; host: string; gate_hits: number;
@@ -314,6 +324,10 @@ export interface WingmanPlugin {
   name: string;
   ask?: JevAsk;
   lockCheck?: () => Promise<LockCheckResult>;
+  /** Ids of tabs other live callers work in; wingman never uses them. */
+  takenTabs?: () => Promise<string[]>;
+  /** Called for every call that settled on a tab: records that this caller works there and, when acting, waits for its turn on the host. */
+  turn?: (ctx: TurnContext) => Promise<TurnResult>;
   log?: (record: WingmanLogRecord) => void;
   sensitiveHosts?: Partial<Record<SensitiveHostCategory, string[]>>;
 }

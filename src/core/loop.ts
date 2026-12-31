@@ -90,8 +90,9 @@ import { registrableDomain } from './etld.js';
 import { condense, excerptTree, fitChars, TEXT_SIGNAL_CHARS } from './condense.js';
 import { parsePlainStep, plainOpenUrl, sameAddress } from './plain-step.js';
 import type { BrowserSession } from '../browser/session.js';
+import { TAKEN_TAB_MESSAGE, hostOf, takenSet, turnRefusal, type TurnDeps } from './turns.js';
 
-export interface LoopDeps {
+export interface LoopDeps extends TurnDeps {
   config: WingmanConfig;
   driverFactory: (config: WingmanConfig) => Driver;
   resolveEndpoint: () => Promise<string | null>;
@@ -2089,6 +2090,11 @@ async function runTool(
   // § 5.5.5 note inputs: the validation message and the pick-mismatch flag.
   let invalidMessage = '';
   let pickUnmatched = false;
+  // Sharing the browser (turns.ts): other callers' tabs, the host this call last
+  // asked a turn for, and the sentence a lock-held end carries to the caller.
+  let taken = new Set<string>();
+  let turnHost = '';
+  let turnMessage: string | null = null;
   // § 5.5.8 log record inputs.
   let pickRan = false;
   const actsByOp: Partial<Record<Op, number>> = {};
@@ -2370,7 +2376,7 @@ async function runTool(
   /** browse_step returns the page when asked to (`read`), and the part around the step whenever it hands back. */
   async function attachPage(r: WingmanResult): Promise<void> {
     if (r.reason === 'dialog-open' && r.page === undefined) {
-      const open = deps.session?.blockingDialog();
+      const open = deps.session?.blockingDialog(taken);
       if (open) {
         const text = `${open.dialog.type} dialog: ${open.dialog.message}`;
         r.page = { url: '', title: '', content: text, total_chars: text.length };
@@ -2443,7 +2449,9 @@ async function runTool(
         }
       }
     }
-    if (r.status === 'fallback' && (r.reason.startsWith('sensitive-') || r.reason === 'unsupported-page')) {
+    if (turnMessage !== null && r.reason === 'lock-held') {
+      r.note = turnMessage;
+    } else if (r.status === 'fallback' && (r.reason.startsWith('sensitive-') || r.reason === 'unsupported-page')) {
       // § 5.5.5 rule 1 (Q4): forced browse_step AND wingman_do get the forced
       // line; wingman_check always reads, so it keeps the old line.
       r.note =
@@ -3302,7 +3310,8 @@ async function runTool(
     // works on the one visible tab as before.
     const session = deps.session;
     if (session) await session.connect(endpoint).catch(() => {});
-    if (session?.blockingDialog()) {
+    taken = await takenSet(deps, session);
+    if (session?.blockingDialog(taken)) {
       return await finish(mk('blocked', 'dialog-open'));
     }
 
@@ -3332,20 +3341,38 @@ async function runTool(
     if (urlMatch !== undefined) {
       visiblePages = visiblePages.filter((p) => p.url.includes(urlMatch));
     }
+    // Never another caller's tab.
+    const matched = visiblePages.length;
+    visiblePages = visiblePages.filter((p) => !taken.has(p.id));
+    const allTaken = matched > 0 && visiblePages.length === 0;
     // The caller's own tab (the one it opened or selected) wins over whatever
     // tab happens to be in front, e.g. another session's.
-    const own = session ? allPages.find((p) => p.id === session.currentTab) : undefined;
+    const own = session ? allPages.find((p) => p.id === session.currentTab && !taken.has(p.id)) : undefined;
     if (session && own && (urlMatch === undefined || own.url.includes(urlMatch))) {
       if (!own.visible) await session.show(own.id).catch(() => {});
       visiblePages = [own];
     }
     if (visiblePages.length !== 1) {
+      if (allTaken) {
+        turnMessage = TAKEN_TAB_MESSAGE;
+        return await finish(mk('blocked', 'lock-held'));
+      }
       const candidates = visiblePages
         .slice(0, 3)
         .map((p) => ({ label: capLabel(redaction.redact(p.title)) }));
       return await finish(mk('ambiguous', 'tab-ambiguous', { candidates }));
     }
     const pageId = visiblePages[0].id;
+    turnHost = hostOf(visiblePages[0].url);
+    const refused = await turnRefusal(deps, {
+      tool, acting: tool === 'browse_step' || tool === 'wingman_do', tabId: pageId, host: turnHost,
+    });
+    if (refused !== null) {
+      turnMessage = refused;
+      return await finish(mk('blocked', 'lock-held'));
+    }
+    // The tab browse_step settled on, once granted, stays this caller's.
+    if (tool === 'browse_step' && session && !own) session.currentTab = pageId;
     readable = { driver, pageId };
 
     if (tool === 'wingman_read') {
@@ -4239,6 +4266,17 @@ async function runTool(
       }
       const obs = await observeTimed(pageId, history);
       pageUrl = obs.url;
+      // The page moved to another host: wait for a turn there before acting on it.
+      // A refusal ends the call like the first one; finish() keeps the progress.
+      const hostNow = hostOf(obs.url);
+      if (hostNow !== turnHost) {
+        turnHost = hostNow;
+        const refused = await turnRefusal(deps, { tool, acting: true, tabId: pageId, host: hostNow });
+        if (refused !== null) {
+          turnMessage = refused;
+          return mk('blocked', 'lock-held');
+        }
+      }
       bucket.url = telemetryUrl(obs.url, redaction);
       if (deps.logLabels === true) bucket.title = capLabel(redaction.redact(obs.title));
       bucket.els = obs.elements.length;

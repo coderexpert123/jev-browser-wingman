@@ -21,6 +21,9 @@ export class BrowserSession {
   private sessions = new Map<string, string>(); // targetId -> sessionId
   private targetOf = new Map<string, string>(); // sessionId -> targetId
   private dialogs = new Map<string, OpenDialog>(); // targetId -> dialog
+  // targetId -> the target that opened it. Kept after the opener closes, so a
+  // popup of a popup stays traceable.
+  private openerOf = new Map<string, string>();
   currentTab: string | null = null;
 
   async connect(endpoint: string): Promise<CdpConnection> {
@@ -45,6 +48,7 @@ export class BrowserSession {
       if (p.targetInfo.type !== 'page') return;
       this.sessions.set(p.targetInfo.targetId, p.sessionId);
       this.targetOf.set(p.sessionId, p.targetInfo.targetId);
+      if (p.targetInfo.openerId !== undefined) this.openerOf.set(p.targetInfo.targetId, p.targetInfo.openerId);
       // Never awaited: a page already stuck on a dialog does not answer.
       conn.send('Page.enable', {}, p.sessionId).catch(() => {});
       if (p.targetInfo.openerId !== undefined && p.targetInfo.openerId === this.currentTab) {
@@ -86,6 +90,17 @@ export class BrowserSession {
     return this.dialogs.get(tabId);
   }
 
+  /** Who opened which tab, tabs opened before this session attached included. */
+  async openers(): Promise<ReadonlyMap<string, string>> {
+    if (this.conn) {
+      const res = await this.conn.send<{ targetInfos: TargetInfo[] }>('Target.getTargets');
+      for (const t of res.targetInfos) {
+        if (t.type === 'page' && t.openerId !== undefined) this.openerOf.set(t.targetId, t.openerId);
+      }
+    }
+    return this.openerOf;
+  }
+
   async show(tabId: string): Promise<void> {
     await this.conn?.send('Target.activateTarget', { targetId: tabId });
   }
@@ -94,14 +109,16 @@ export class BrowserSession {
     this.dialogs.delete(tabId);
   }
 
-  /** The dialog that blocks this caller: the one on its current tab, or the only one open. */
-  blockingDialog(): { tab: string; dialog: OpenDialog } | null {
-    if (this.currentTab !== null) {
+  /** The dialog that blocks this caller: the one on its current tab, or the only one open
+   * on a tab that is not another caller's (`taken`). */
+  blockingDialog(taken: ReadonlySet<string> = new Set()): { tab: string; dialog: OpenDialog } | null {
+    if (this.currentTab !== null && !taken.has(this.currentTab)) {
       const dialog = this.dialogs.get(this.currentTab);
       return dialog ? { tab: this.currentTab, dialog } : null;
     }
-    if (this.dialogs.size !== 1) return null;
-    const [tab, dialog] = [...this.dialogs][0];
+    const open = [...this.dialogs].filter(([id]) => !taken.has(id));
+    if (open.length !== 1) return null;
+    const [tab, dialog] = open[0];
     return { tab, dialog };
   }
 
@@ -123,6 +140,7 @@ export class BrowserSession {
     this.sessions.clear();
     this.targetOf.clear();
     this.dialogs.clear();
+    this.openerOf.clear();
     if (conn) await conn.close();
   }
 }

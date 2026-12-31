@@ -8,6 +8,7 @@ import type { Driver, ElementRecord, WingmanConfig, WingmanLogRecord } from '../
 import type { BrowserSession, TabInfo } from '../browser/session.js';
 import { gateHeuristic } from './gate.js';
 import { gateModeOf } from './config.js';
+import { TAKEN_TAB_MESSAGE, hostOf, takenSet, turnRefusal, type TurnDeps } from './turns.js';
 
 export const PAGE_ACTIONS = [
   'tabs', 'open', 'select', 'close', 'screenshot', 'dialog', 'drag', 'click_at', 'console',
@@ -36,7 +37,7 @@ export interface PageInput {
 export interface PageResult {
   ok: boolean;
   action: PageAction | 'invalid';
-  tabs?: Array<TabInfo & { current?: true }>;
+  tabs?: Array<TabInfo & { current?: true; in_use?: true }>;
   tab?: TabInfo;
   messages?: string[];
   file?: string;
@@ -45,7 +46,7 @@ export interface PageResult {
   labels_untrusted: true;
 }
 
-export interface PageDeps {
+export interface PageDeps extends TurnDeps {
   config: WingmanConfig;
   driverFactory: (config: WingmanConfig) => Driver;
   resolveEndpoint: () => Promise<string | null>;
@@ -188,6 +189,21 @@ export async function runPage(raw: unknown, deps: PageDeps): Promise<PageResult>
     await sleep(0);
 
     const tabs = await session.tabs();
+    // Tabs other callers work in, their popups included.
+    const taken = await takenSet(deps, session);
+    const usable = tabs.filter((t) => !taken.has(t.id));
+    const notTaken = (t: TabInfo): TabInfo => {
+      if (taken.has(t.id)) throw new PageToolError(TAKEN_TAB_MESSAGE);
+      return t;
+    };
+    const myTurn = async (t: TabInfo, acting: boolean, url: string = t.url): Promise<void> => {
+      const refused = await turnRefusal(deps, {
+        tool: 'wingman_page', action: input.action, acting, tabId: t.id, host: hostOf(url),
+      });
+      // The current tab stays, so a retry after a busy site acts on the same page;
+      // one another caller holds is in `taken` and is skipped everywhere.
+      if (refused !== null) throw new PageToolError(refused);
+    };
     const findTab = (want: string): TabInfo => {
       const hits = tabs.filter((t) => t.id === want || t.id.startsWith(want) || t.url.includes(want));
       const exact = hits.find((t) => t.id === want) ?? (hits.length === 1 ? hits[0] : undefined);
@@ -206,14 +222,15 @@ export async function runPage(raw: unknown, deps: PageDeps): Promise<PageResult>
       }
     };
     const target = async (): Promise<TabInfo> => {
-      if (input.tab !== undefined) return findTab(input.tab);
+      if (input.tab !== undefined) return notTaken(findTab(input.tab));
       const current = tabs.find((t) => t.id === session.currentTab);
-      if (current) return current;
-      if (tabs.length === 1) return tabs[0];
+      if (current && !taken.has(current.id)) return current;
+      if (usable.length === 1) return usable[0];
       const shown: TabInfo[] = [];
-      for (const t of tabs) if (await visible(t.id)) shown.push(t);
+      for (const t of usable) if (await visible(t.id)) shown.push(t);
       if (shown.length === 1) return shown[0];
-      throw new PageToolError(tabs.length === 0 ? 'No tab is open. Use the open action.' : 'Several tabs could be the page; pass tab, an id from the tabs action.');
+      if (tabs.length === 0) throw new PageToolError('No tab is open. Use the open action.');
+      throw new PageToolError(usable.length === 0 ? TAKEN_TAB_MESSAGE : 'Several tabs could be the page; pass tab, an id from the tabs action.');
     };
     const sidOf = (t: TabInfo): string => {
       const sid = session.sessionOf(t.id);
@@ -245,22 +262,44 @@ export async function runPage(raw: unknown, deps: PageDeps): Promise<PageResult>
       case 'tabs': {
         const out = [];
         for (const t of tabs) {
-          const current = session.currentTab === null ? tabs.length === 1 || (await visible(t.id)) : t.id === session.currentTab;
-          out.push({ ...t, url: t.url.slice(0, 300), title: t.title.slice(0, 120), ...(current ? { current: true as const } : {}) });
+          const inUse = taken.has(t.id);
+          const current = !inUse && (session.currentTab === null ? usable.length === 1 || (await visible(t.id)) : t.id === session.currentTab);
+          out.push({
+            ...t, url: t.url.slice(0, 300), title: t.title.slice(0, 120),
+            ...(current ? { current: true as const } : {}), ...(inUse ? { in_use: true as const } : {}),
+          });
         }
         return await end({ ok: true, tabs: out });
       }
       case 'open': {
         // A lone blank tab is the one a fresh browser starts with: use it.
-        const blank = tabs.length === 1 && /^(about:blank|chrome:\/\/new-?tab|chrome:\/\/newtab)/.test(tabs[0].url) ? tabs[0] : undefined;
-        const id = blank
-          ? blank.id
-          : (await conn.send<{ targetId: string }>('Target.createTarget', { url: 'about:blank' })).targetId;
+        const blank = tabs.length === 1 && !taken.has(tabs[0].id) && /^(about:blank|chrome:\/\/new-?tab|chrome:\/\/newtab)/.test(tabs[0].url) ? tabs[0] : undefined;
+        // Otherwise the tab gets its own window, so it is visible without coming
+        // to the front of, or hiding, another caller's tab.
+        let ownWindow = false;
+        const create = async (): Promise<string> => {
+          try {
+            const made = await conn.send<{ targetId: string }>('Target.createTarget', { url: 'about:blank', newWindow: true, background: true });
+            ownWindow = true;
+            return made.targetId;
+          } catch {
+            return (await conn.send<{ targetId: string }>('Target.createTarget', { url: 'about:blank' })).targetId;
+          }
+        };
+        const claim = (tabId: string): Promise<void> => myTurn({ id: tabId, url: 'about:blank', title: '' }, false, input.url as string);
+        let id = blank ? blank.id : await create();
+        // Another caller may claim the blank tab at the same moment: then open a window of our own.
+        const gotBlank = blank !== undefined && (await claim(blank.id).then(() => true, (e: unknown) => {
+          if (e instanceof PageToolError) return false;
+          throw e;
+        }));
+        if (blank && !gotBlank) id = await create();
         for (let n = 0; n < 40 && session.sessionOf(id) === undefined; n += 1) await sleep(25);
-        session.currentTab = id;
         const sid = session.sessionOf(id);
         if (sid === undefined) throw new PageToolError('The new tab did not answer.');
-        await conn.send('Target.activateTarget', { targetId: id });
+        if (!gotBlank) await claim(id);
+        session.currentTab = id;
+        if (!ownWindow) await conn.send('Target.activateTarget', { targetId: id });
         let loaded = false;
         const off = conn.on('Page.loadEventFired', (_p: unknown, s?: string) => {
           if (s === sid) loaded = true;
@@ -281,15 +320,19 @@ export async function runPage(raw: unknown, deps: PageDeps): Promise<PageResult>
         return await end({ ok: true, tab });
       }
       case 'select': {
-        const t = findTab(input.tab as string);
+        const t = notTaken(findTab(input.tab as string));
+        setHost(t);
+        await myTurn(t, false);
         await conn.send('Target.activateTarget', { targetId: t.id });
         session.currentTab = t.id;
-        setHost(t);
         return await end({ ok: true, tab: t });
       }
       case 'close': {
+        // Closing is refused outright when the current tab is another caller's: never close a different one instead.
+        if (input.tab === undefined && session.currentTab !== null && taken.has(session.currentTab)) throw new PageToolError(TAKEN_TAB_MESSAGE);
         const t = await target();
         setHost(t);
+        await myTurn(t, false);
         // Chrome quits with its last tab, so leave a blank one behind.
         if (tabs.length === 1) await conn.send('Target.createTarget', { url: 'about:blank' });
         await conn.send('Target.closeTarget', { targetId: t.id });
@@ -299,12 +342,14 @@ export async function runPage(raw: unknown, deps: PageDeps): Promise<PageResult>
         return await end({ ok: true, tabs: left });
       }
       case 'dialog': {
-        const open = input.tab !== undefined ? findTab(input.tab) : undefined;
-        const at = open ? (open.dialog ? { tab: open.id, dialog: open.dialog } : null) : session.blockingDialog();
+        const open = input.tab !== undefined ? notTaken(findTab(input.tab)) : undefined;
+        const at = open ? (open.dialog ? { tab: open.id, dialog: open.dialog } : null) : session.blockingDialog(taken);
         if (!at) {
           return await fail('wingman sees no open dialog it can answer. One opened before this session started can only be cleared by closing its tab.');
         }
         const sid = session.sessionOf(at.tab);
+        const on = tabs.find((x) => x.id === at.tab);
+        if (on) await myTurn(on, true);
         await conn.send('Page.handleJavaScriptDialog', {
           accept: input.accept, ...(input.accept && input.text !== undefined ? { promptText: input.text } : {}),
         }, sid);
@@ -319,6 +364,7 @@ export async function runPage(raw: unknown, deps: PageDeps): Promise<PageResult>
         free(t);
         setHost(t);
         const sid = sidOf(t);
+        await myTurn(t, false);
         if (!(await visible(t.id))) await conn.send('Target.activateTarget', { targetId: t.id });
         const sized = input.width !== undefined || input.height !== undefined;
         if (sized) {
@@ -355,6 +401,7 @@ export async function runPage(raw: unknown, deps: PageDeps): Promise<PageResult>
         free(t);
         setHost(t);
         const sid = sidOf(t);
+        await myTurn(t, false);
         // Both domains replay what the page logged before they were enabled.
         const lines: string[] = [];
         const add = (level: string, text: string): void => {
@@ -388,6 +435,7 @@ export async function runPage(raw: unknown, deps: PageDeps): Promise<PageResult>
         free(t);
         setHost(t);
         const sid = sidOf(t);
+        await myTurn(t, true);
         if (!(await visible(t.id))) await conn.send('Target.activateTarget', { targetId: t.id });
         const place = async (p: PagePoint): Promise<{ x: number; y: number }> => {
           if (p.text === undefined) return { x: p.x as number, y: p.y as number };

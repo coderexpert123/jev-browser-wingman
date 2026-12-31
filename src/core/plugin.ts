@@ -25,7 +25,7 @@ export async function loadPlugin(path: string): Promise<LoadResult> {
     return { ok: false, error: 'wingmanPlugin.name must be a string' };
   }
 
-  for (const fnKey of ['ask', 'lockCheck', 'log'] as const) {
+  for (const fnKey of ['ask', 'lockCheck', 'takenTabs', 'turn', 'log'] as const) {
     if (fnKey in candidate && candidate[fnKey] !== undefined && typeof candidate[fnKey] !== 'function') {
       return { ok: false, error: `wingmanPlugin.${fnKey} must be a function` };
     }

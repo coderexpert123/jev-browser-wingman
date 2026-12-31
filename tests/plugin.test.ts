@@ -43,6 +43,13 @@ test('rejects a module without wingmanPlugin', async () => {
   assert.equal(result.ok, false);
 });
 
+test('rejects a non-function takenTabs or turn', async () => {
+  for (const key of ['takenTabs', 'turn']) {
+    const file = mkTempFile(`bad-${key}.mjs`, `export const wingmanPlugin = { name: 'bad', ${key}: 'x' };\n`);
+    assert.deepEqual(await loadPlugin(file), { ok: false, error: `wingmanPlugin.${key} must be a function` });
+  }
+});
+
 test('rejects a non-function ask', async () => {
   const file = mkTempFile(
     'bad-ask.mjs',

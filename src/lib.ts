@@ -102,6 +102,8 @@ export async function createWingman(
     ...(session ? { session } : {}),
     ask,
     ...(plugin?.lockCheck ? { lockCheck: plugin.lockCheck } : {}),
+    ...(plugin?.takenTabs ? { takenTabs: plugin.takenTabs } : {}),
+    ...(plugin?.turn ? { turn: plugin.turn } : {}),
     mutex,
     tokens,
     valueMemory,

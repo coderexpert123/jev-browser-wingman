@@ -46,6 +46,10 @@ Reading is local. `wingman_check` and `browse_step` send page text to the decisi
 select stays yours: later calls work in it even when another session brings its own tab to the front, and they follow a
 new tab your page opens. Other actions: `tabs`, `select`, `close`, `screenshot`, `dialog`, `drag`, `click_at`, `console`.
 
+`open` gives your tab its own window. A tab marked `in_use` belongs to another conversation, so open your own instead.
+The browser's owner may add a plugin with `takenTabs` and `turn`, which mark those tabs and make acting calls wait
+their turn on a site. A call that is refused ends `blocked` with `lock-held`, and `note` says why.
+
 A call that ends `blocked` with reason `dialog-open` carries the dialog's text in `page`. Answer it with `dialog` and
 `accept` true or false, then call `browse_step` again.
 
